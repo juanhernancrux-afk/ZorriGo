@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ZorriGo · Tarjeta de fidelidad</title>
+<meta name="theme-color" content="#23272c">
+<link rel="icon" href="/icon-192.png">
+<link rel="manifest" id="mf" href="/manifest.webmanifest">
+<style>
+:root{--ink:#23272c;--sig:#f0c20a;--paper:#eef0ec}
+*{box-sizing:border-box}
+body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.45 "Segoe UI",system-ui,sans-serif}
+header{background:var(--ink);color:#fff;padding:14px 16px}
+h1{margin:0;font:800 26px "Arial Narrow","Bahnschrift",Impact,sans-serif}h1 span{color:var(--sig)}
+main{max-width:460px;margin:0 auto;padding:16px}
+.card{background:var(--ink);color:#fff;border-radius:14px;padding:18px;border-bottom:6px solid var(--sig)}
+.card h2{margin:0 0 4px;font-size:20px}.card p{margin:4px 0 14px;color:#c9ced3}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.st{aspect-ratio:1;border-radius:50%;border:2px dashed #667;display:grid;place-items:center;font-weight:800;color:#667}
+.st.on{background:var(--sig);border:2px solid var(--sig);color:var(--ink)}
+.msg{margin-top:14px;font-weight:700}
+.box{background:#fff;border:1px solid #cfd3cc;border-radius:10px;padding:14px;margin-top:14px}
+.box b{display:block;margin-bottom:4px}
+button{font:inherit;font-weight:700;width:100%;padding:13px;border:0;border-radius:8px;background:var(--sig);color:var(--ink);margin-top:14px;cursor:pointer}
+button:focus-visible{outline:3px solid #1a6fd4;outline-offset:2px}
+small{color:#566;display:block;margin-top:10px}
+</style></head><body>
+<header><h1>ZORRI<span>GO</span></h1></header>
+<main id="app"><p>Cargando tu tarjeta…</p></main>
+<script>
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let code=new URLSearchParams(location.search).get('c')||'';
+try{if(code)localStorage.setItem('zc',code);else code=localStorage.getItem('zc')||''}catch(e){}
+if(code)$('#mf').href='/manifest.webmanifest?c='+encodeURIComponent(code);
+let st='';
+async function load(){
+  if(!code){$('#app').innerHTML='<p>Abre el enlace de tu tarjeta que te envió ZorriGo por WhatsApp.</p>';return}
+  try{
+    const r=await fetch('/p/card/'+encodeURIComponent(code));if(!r.ok)throw 0;const d=await r.json();
+    const n=Math.min(d.stamps,d.goal),left=d.goal-n;
+    $('#app').innerHTML=`<div class="card"><h2>Hola, ${esc(d.name)}</h2><p>Tarjeta de fidelidad</p>
+    <div class="grid">${Array.from({length:d.goal},(_,i)=>`<div class="st ${i<n?'on':''}">${i<n?'✓':i+1}</div>`).join('')}</div>
+    <div class="msg">${left>0?`Te faltan ${left} ${left===1?'servicio':'servicios'} para: ${esc(d.reward)}`:`¡Ya ganaste! ${esc(d.reward)}. Pídelo en tu próxima visita.`}</div></div>
+    ${d.promo?`<div class="box"><b>🔔 ${esc(d.promo.title)}</b>${esc(d.promo.body)}<small>${esc(d.promo.date)}</small></div>`:''}
+    <button onclick="activar()">Activar avisos de promociones</button><small id="st"></small>
+    <small>Usamos tus datos solo para tu tarjeta y para avisarte de promociones de ZorriGo. Puedes desactivar los avisos cuando quieras desde los ajustes de tu navegador.</small>`;
+    msg(st);
+  }catch(e){$('#app').innerHTML='<p>No encontramos esta tarjeta. Pídele a ZorriGo que te envíe el enlace de nuevo.</p>'}
+}
+function msg(t){st=t;const e=$('#st');if(e)e.textContent=t}
+function b64(k){const p='='.repeat((4-k.length%4)%4),b=(k+p).replace(/-/g,'+').replace(/_/g,'/'),r=atob(b);return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
+async function activar(){
+  try{
+    if(!('serviceWorker' in navigator)||!('PushManager' in window)){msg('Tu navegador no permite avisos. En iPhone, primero agrega esta tarjeta a la pantalla de inicio.');return}
+    if(await Notification.requestPermission()!=='granted'){msg('No se activaron los avisos.');return}
+    const reg=await navigator.serviceWorker.register('/sw.js');await navigator.serviceWorker.ready;
+    const {key}=await (await fetch('/p/vapid')).json();
+    const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64(key)});
+    const r=await fetch('/p/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,sub})});
+    msg(r.ok?'✅ Avisos activados. Te llegarán las promociones de ZorriGo.':'No se pudo activar. Intenta de nuevo.');
+  }catch(e){msg('No se pudo activar los avisos en este teléfono.')}
+}
+load();
+</script></body></html>

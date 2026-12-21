@@ -48,19 +48,21 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <header><h1>ZORRI<span>GO</span></h1><nav id="nav"></nav></header>
 <main id="app"></main>
 <footer>
+  <button onclick="openExport()">Exportar a Excel</button>
   <button onclick="exportar()">Descargar respaldo</button>
   <button onclick="document.getElementById('imp').click()">Restaurar respaldo</button>
   <input type="file" id="imp" accept=".json" hidden>
+  <label style="flex-basis:100%;display:flex;gap:8px;align-items:center;font-size:15px"><input type="checkbox" id="wab" style="width:auto" onchange="localStorage.setItem('wab',this.checked?'1':'0')"> Abrir WhatsApp con la app Business (solo Android)</label>
 </footer>
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
 <script>
 const KEY='zorrigo-v1';
-let db={clients:[],orders:[],parts:[]},tab='orders',cur=null;
+let db={clients:[],orders:[],parts:[],services:[]},tab='orders',cur=null,q='',fs='Todas';
 let PASS=localStorage.getItem('sp')||'',st;
-async function api(m,b){const r=await fetch('/api/data',{method:m,headers:{'Content-Type':'application/json','x-password':PASS},body:b?JSON.stringify(b):undefined});if(r.status===401)throw new Error('401');if(!r.ok)throw new Error('err');return r.json()}
+async function api(m,b,u='/api/data'){const r=await fetch(u,{method:m,headers:{'Content-Type':'application/json','x-password':PASS},body:b?JSON.stringify(b):undefined});if(r.status===401)throw new Error('401');if(!r.ok)throw new Error('err');return r.json()}
 const save=()=>{clearTimeout(st);st=setTimeout(async()=>{try{await api('PUT',db)}catch(e){toast('No se pudo guardar. Revisa tu conexión')}},300)};
-async function init(){for(;;){try{const d=await api('GET');db=Object.assign(db,d);localStorage.setItem('sp',PASS);render();return}catch(e){if(e.message==='401'){PASS=prompt('Contraseña de ZorriGo:')||'';if(!PASS)continue}else{toast('Sin conexión con el servidor');return}}}}
+async function init(){for(;;){try{const d=await api('GET');db=Object.assign(db,d);localStorage.setItem('sp',PASS);render();$('#wab').checked=localStorage.getItem('wab')!=='0';return}catch(e){if(e.message==='401'){PASS=prompt('Contraseña de ZorriGo:')||'';if(!PASS)continue}else{toast('Sin conexión con el servidor');return}}}}
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
@@ -70,25 +72,30 @@ const total=o=>(+o.labor||0)+o.items.reduce((a,i)=>a+i.qty*i.price,0);
 const cost=o=>o.items.reduce((a,i)=>a+i.qty*(i.cost||0),0);
 const cl=id=>db.clients.find(c=>c.id===id);
 const STAT=['Recibida','En proceso','Lista','Entregada'];
-const TABS={orders:'Órdenes',clients:'Clientes',parts:'Inventario',remind:'Recordatorios',money:'Cobros'};
+const TABS={orders:'Órdenes',clients:'Clientes',parts:'Inventario',services:'Servicios',loyal:'Fidelidad',remind:'Recordatorios',money:'Cobros'};
 function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',2500)}
-function wa(phone,msg){let p=String(phone||'').replace(/\D/g,'');if(p.length===10)p='52'+p;return 'https://wa.me/'+p+'?text='+encodeURIComponent(msg)}
+function wa(phone,msg){let p=String(phone||'').replace(/\D/g,'');if(p.length===10)p='52'+p;const t=encodeURIComponent(msg);if(/Android/i.test(navigator.userAgent)&&localStorage.getItem('wab')!=='0')return 'intent://send/?phone='+p+'&text='+t+'#Intent;scheme=whatsapp;package=com.whatsapp.w4b;end';return 'https://wa.me/'+p+'?text='+t}
+function openWa(u){const a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}
 function openD(h){$('#dlg').innerHTML=h;$('#dlg').showModal()}
 function closeD(){$('#dlg').close()}
 $('#dlg').addEventListener('input',e=>{const k=e.target.dataset.k;if(k&&cur){cur[k]=e.target.type==='number'?+e.target.value:e.target.value;const t=$('#tot');if(t&&cur.items)t.textContent=money(total(cur))}});
 
+
+const norm=x=>String(x||'').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+const hit=(...a)=>norm(a.join(' ')).includes(norm(q.trim()));
+const srch=ph=>`<input id="q" type="search" placeholder="${ph}" value="${esc(q)}" oninput="q=this.value;refill()" style="margin-bottom:10px">`;
+function refill(){const e=$('#lst');if(e)e.innerHTML=({orders:lOrders,clients:lClients,parts:lParts,services:lServices})[tab]()}
 function render(){
-  $('#nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';render()">${v}</button>`).join('');
-  $('#app').innerHTML=({orders:vOrders,clients:vClients,parts:vParts,remind:vRemind,money:vMoney})[tab]();
+  $('#nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" onclick="tab='${k}';q='';fs='Todas';render();if(tab==='loyal')loadCards()">${v}</button>`).join('');
+  $('#app').innerHTML=({orders:vOrders,clients:vClients,parts:vParts,services:vServices,loyal:vLoyal,remind:vRemind,money:vMoney})[tab]();
 }
 
 /* ---------- Órdenes ---------- */
-function vOrders(){
-  const list=[...db.orders].sort((a,b)=>(a.status==='Entregada')-(b.status==='Entregada')||b.date.localeCompare(a.date));
-  return `<div class="bar"><h2>Órdenes de servicio</h2><button class="pri" onclick="openOrder()">Nueva orden</button></div>`+
-  (list.length?list.map(o=>{const c=cl(o.clientId),d=total(o)-o.paid;return `<div class="row ${o.status}"><div><b>${esc(c?.name||'Sin cliente')} · ${esc(o.bike)}</b><small>${o.date} · ${esc(o.problem)||'Sin descripción'}</small><br><span class="tag">${o.status}</span> <small>${money(total(o))}${d>0?` · debe ${money(d)}`:' · pagada'}</small></div><div class="acts"><button onclick="openOrder('${o.id}')">Abrir</button></div></div>`}).join(''):
-  `<div class="empty">Aún no hay órdenes. Registra la primera moto que entre al taller.</div>`);
+function lOrders(){
+  const list=db.orders.filter(o=>(fs==='Todas'||(fs==='Activas'?o.status!=='Entregada':o.status===fs))&&hit(cl(o.clientId)?.name,o.bike,o.problem)).sort((a,b)=>(a.status==='Entregada')-(b.status==='Entregada')||b.date.localeCompare(a.date));
+  return list.length?list.map(o=>{const c=cl(o.clientId),d=total(o)-o.paid;return `<div class="row ${o.status}"><div><b>${esc(c?.name||'Sin cliente')} · ${esc(o.bike)}</b><small>${o.date} · ${esc(o.problem)||'Sin descripción'}</small><br><span class="tag">${o.status}</span> <small>${money(total(o))}${d>0?` · debe ${money(d)}`:' · pagada'}</small></div><div class="acts"><button onclick="openOrder('${o.id}')">Abrir</button></div></div>`}).join(''):`<div class="empty">${db.orders.length?'No hay órdenes con ese filtro.':'Aún no hay órdenes. Registra la primera moto que entre al taller.'}</div>`;
 }
+function vOrders(){return `<div class="bar"><h2>Órdenes de servicio</h2><button class="pri" onclick="openOrder()">Nueva orden</button></div>${srch('Buscar por cliente, moto o falla')}<select onchange="fs=this.value;refill()" style="margin-bottom:10px" aria-label="Filtrar por estado">${['Todas','Activas',...STAT].map(x=>`<option ${x===fs?'selected':''}>${x}</option>`).join('')}</select><div id="lst">${lOrders()}</div>`}
 function openOrder(id){
   if(!db.clients.length){openD(`<p>Para crear una orden primero agrega un cliente.</p><div class="foot"><button onclick="closeD();tab='clients';render();openClient()" class="pri">Agregar cliente</button></div>`);return}
   const o=db.orders.find(x=>x.id===id);
@@ -105,16 +112,16 @@ function drawOrder(){
   <label>Estado</label><select data-k="status">${STAT.map(s=>`<option ${s===o.status?'selected':''}>${s}</option>`).join('')}</select>
   <label>Refacciones y conceptos</label>
   <div class="items">${o.items.map((i,n)=>`<div class="it"><span>${i.qty} × ${esc(i.name)}</span><span>${money(i.qty*i.price)} <button class="dng" onclick="delItem(${n})" aria-label="Quitar">✕</button></span></div>`).join('')||'<div class="it mut">Sin refacciones</div>'}</div>
-  <div class="two"><select id="ip" onchange="pickPart()"><option value="">Otro concepto</option>${db.parts.map(p=>`<option value="${p.id}">${esc(p.name)} (hay ${p.qty})</option>`).join('')}</select><input id="in" placeholder="Nombre si es otro concepto"></div>
+  <div class="two"><select id="ip" onchange="pickPart()"><option value="">Otro concepto</option>${db.services.length?`<optgroup label="Servicios">${db.services.map(x=>`<option value="s:${x.id}">${esc(x.name)}</option>`).join('')}</optgroup>`:''}${db.parts.length?`<optgroup label="Refacciones">${db.parts.map(p=>`<option value="${p.id}">${esc(p.name)} (hay ${p.qty})</option>`).join('')}</optgroup>`:''}</select><input id="in" placeholder="Nombre si es otro concepto"></div>
   <div class="two" style="margin-top:8px"><input id="iq" type="number" min="1" value="1" aria-label="Cantidad"><input id="ipr" type="number" min="0" placeholder="Precio unitario"></div>
   <button style="margin-top:8px" onclick="addItem()">Agregar a la orden</button>
   <div class="two"><div><label>Mano de obra</label><input type="number" min="0" data-k="labor" value="${o.labor}"></div>
   <div><label>Pagado hasta ahora</label><input type="number" min="0" data-k="paid" value="${o.paid}"></div></div>
   <p><b>Total: <span id="tot">${money(total(o))}</span></b></p>
   <label>Próximo servicio (fecha)</label><input type="date" data-k="next" value="${o.next||''}">
-  <div class="foot">${o._old?'<button class="dng" onclick="delOrder()">Eliminar</button>':''}<button onclick="closeD()">Cancelar</button><button class="pri" onclick="saveOrder()">Guardar</button></div>`);
+  <div class="foot">${o._old?'<button class="dng" onclick="delOrder()">Eliminar</button>':''}<button onclick="closeD()">Cancelar</button><button onclick="recibo()">Comprobante por WhatsApp</button><button class="pri" onclick="saveOrder()">Guardar</button></div>`);
 }
-function pickPart(){const p=db.parts.find(x=>x.id===$('#ip').value);if(p){$('#ipr').value=p.price;$('#in').value=p.name}}
+function pickPart(){const v=$('#ip').value,t=db.parts.find(x=>x.id===v)||db.services.find(x=>'s:'+x.id===v);if(t){$('#ipr').value=t.price;$('#in').value=t.name}}
 function addItem(){
   const p=db.parts.find(x=>x.id===$('#ip').value),q=+$('#iq').value||1,pr=+$('#ipr').value||0,n=$('#in').value.trim();
   if(!p&&!n){toast('Escribe el nombre del concepto');return}
@@ -135,11 +142,11 @@ function saveOrder(){
 function delOrder(){if(!confirm('¿Eliminar esta orden? Las refacciones regresan al inventario.'))return;const o=db.orders.find(x=>x.id===cur.id);stock(o.items,1);db.orders=db.orders.filter(x=>x.id!==cur.id);save();closeD();render()}
 
 /* ---------- Clientes ---------- */
-function vClients(){
-  return `<div class="bar"><h2>Clientes</h2><button class="pri" onclick="openClient()">Nuevo cliente</button></div>`+
-  (db.clients.length?[...db.clients].sort((a,b)=>a.name.localeCompare(b.name)).map(c=>`<div class="row"><div><b>${esc(c.name)}</b><small>${esc(c.phone)} · ${esc(c.bikes)||'Sin motos registradas'}</small><br><small>${db.orders.filter(o=>o.clientId===c.id).length} servicios</small></div><div class="acts">${c.phone?`<a class="btn" target="_blank" rel="noopener" href="${wa(c.phone,'Hola '+c.name+', te escribimos de ZorriGo.')}">WhatsApp</a>`:''}<button onclick="openClient('${c.id}')">Editar</button></div></div>`).join(''):
-  `<div class="empty">Agrega a tus clientes con su teléfono y sus motos.</div>`);
+function lClients(){
+  const l=db.clients.filter(c=>hit(c.name,c.phone,c.bikes)).sort((a,b)=>a.name.localeCompare(b.name));
+  return l.length?l.map(c=>`<div class="row"><div><b>${esc(c.name)}</b><small>${esc(c.phone)} · ${esc(c.bikes)||'Sin motos registradas'}</small><br><small>${db.orders.filter(o=>o.clientId===c.id).length} servicios</small></div><div class="acts">${c.phone?`<a class="btn" target="_blank" rel="noopener" href="${wa(c.phone,'Hola '+c.name+', te escribimos de ZorriGo.')}">WhatsApp</a>`:''}<button onclick="openClient('${c.id}')">Editar</button></div></div>`).join(''):`<div class="empty">${db.clients.length?'Sin resultados.':'Agrega a tus clientes con su teléfono y sus motos.'}</div>`;
 }
+function vClients(){return `<div class="bar"><h2>Clientes</h2><button class="pri" onclick="openClient()">Nuevo cliente</button></div>${srch('Buscar por nombre, teléfono o moto')}<div id="lst">${lClients()}</div>`}
 function openClient(id){
   const c=db.clients.find(x=>x.id===id);cur=c?{...c}:{id:uid(),name:'',phone:'',bikes:''};cur._old=!!c;
   openD(`<h2>${c?'Editar cliente':'Nuevo cliente'}</h2><label>Nombre</label><input data-k="name" value="${esc(cur.name)}"><label>Teléfono (10 dígitos)</label><input data-k="phone" type="tel" value="${esc(cur.phone)}"><label>Motos</label><textarea data-k="bikes" rows="2" placeholder="Ej. Italika FT150 roja, Honda Cargo 150">${esc(cur.bikes)}</textarea>
@@ -156,11 +163,11 @@ function delClient(){
 }
 
 /* ---------- Inventario ---------- */
-function vParts(){
-  return `<div class="bar"><h2>Inventario de refacciones</h2><button class="pri" onclick="openPart()">Nueva refacción</button></div>`+
-  (db.parts.length?[...db.parts].sort((a,b)=>a.name.localeCompare(b.name)).map(p=>`<div class="row ${p.qty<=p.min?'low':''}"><div><b>${esc(p.name)}</b><small>Costo ${money(p.cost)} · Venta ${money(p.price)}</small></div><div class="acts"><span class="tag" style="${p.qty<=p.min?'background:#f6d4d0':''}">${p.qty} pzas${p.qty<=p.min?' · poco':''}</span><button onclick="openPart('${p.id}')">Editar</button></div></div>`).join(''):
-  `<div class="empty">Agrega tus refacciones con costo, precio y cantidad. Se descuentan solas al usarlas en una orden.</div>`);
+function lParts(){
+  const l=db.parts.filter(p=>hit(p.name)).sort((a,b)=>a.name.localeCompare(b.name));
+  return l.length?l.map(p=>`<div class="row ${p.qty<=p.min?'low':''}"><div><b>${esc(p.name)}</b><small>Costo ${money(p.cost)} · Venta ${money(p.price)}</small></div><div class="acts"><span class="tag" style="${p.qty<=p.min?'background:#f6d4d0':''}">${p.qty} pzas${p.qty<=p.min?' · poco':''}</span><button onclick="openPart('${p.id}')">Editar</button></div></div>`).join(''):`<div class="empty">${db.parts.length?'Sin resultados.':'Agrega tus refacciones con costo, precio y cantidad. Se descuentan solas al usarlas en una orden.'}</div>`;
 }
+function vParts(){return `<div class="bar"><h2>Inventario de refacciones</h2><button class="pri" onclick="openPart()">Nueva refacción</button></div>${srch('Buscar refacción')}<div id="lst">${lParts()}</div>`}
 function openPart(id){
   const p=db.parts.find(x=>x.id===id);cur=p?{...p}:{id:uid(),name:'',cost:0,price:0,qty:0,min:2};
   openD(`<h2>${p?'Editar refacción':'Nueva refacción'}</h2><label>Nombre</label><input data-k="name" value="${esc(cur.name)}">
@@ -173,6 +180,51 @@ function savePart(){
   const i=db.parts.findIndex(x=>x.id===cur.id);if(i>=0)db.parts[i]={...cur};else db.parts.push({...cur});save();closeD();render();
 }
 function delPart(){if(!confirm('¿Eliminar refacción?'))return;db.parts=db.parts.filter(x=>x.id!==cur.id);save();closeD();render()}
+
+/* ---------- Catálogo de servicios ---------- */
+function lServices(){const l=[...db.services].sort((a,b)=>a.name.localeCompare(b.name));return l.length?l.map(x=>`<div class="row"><div><b>${esc(x.name)}</b></div><div class="acts"><b>${money(x.price)}</b><button onclick="openService('${x.id}')">Editar</button></div></div>`).join(''):`<div class="empty">Agrega tus servicios con su precio (afinación, cambio de aceite, etc.) para ponerlos en una orden con un toque.</div>`}
+function vServices(){return `<div class="bar"><h2>Catálogo de servicios</h2><button class="pri" onclick="openService()">Nuevo servicio</button></div><div id="lst">${lServices()}</div>`}
+function openService(id){const x=db.services.find(y=>y.id===id);cur=x?{...x}:{id:uid(),name:'',price:0};
+  openD(`<h2>${x?'Editar servicio':'Nuevo servicio'}</h2><label>Nombre del servicio</label><input data-k="name" value="${esc(cur.name)}"><label>Precio</label><input type="number" min="0" data-k="price" value="${cur.price}"><div class="foot">${x?'<button class="dng" onclick="delService()">Eliminar</button>':''}<button onclick="closeD()">Cancelar</button><button class="pri" onclick="saveService()">Guardar</button></div>`)}
+function saveService(){if(!cur.name.trim()){toast('Escribe el nombre');return}const i=db.services.findIndex(y=>y.id===cur.id);if(i>=0)db.services[i]={...cur};else db.services.push({...cur});save();closeD();render()}
+function delService(){if(!confirm('¿Eliminar servicio?'))return;db.services=db.services.filter(y=>y.id!==cur.id);save();closeD();render()}
+
+/* ---------- Comprobante y exportación ---------- */
+function recibo(){const o=cur,c=cl(o.clientId);if(!c?.phone){toast('El cliente no tiene teléfono');return}
+  const L=['*ZorriGo · Comprobante de servicio*','Fecha: '+o.date,'Cliente: '+c.name,'Moto: '+o.bike];
+  if(o.problem)L.push('Servicio: '+o.problem);
+  L.push('');o.items.forEach(i=>L.push('• '+i.qty+' × '+i.name+': '+money(i.qty*i.price)));
+  if(+o.labor)L.push('• Mano de obra: '+money(o.labor));
+  const d=total(o)-o.paid;
+  L.push('','*Total: '+money(total(o))+'*','Pagado: '+money(o.paid),d>0?'Saldo pendiente: '+money(d):'Cuenta liquidada ✅');
+  if(o.next)L.push('Próximo servicio: '+o.next);
+  L.push('','¡Gracias por tu confianza!');openWa(wa(c.phone,L.join('\n')))}
+const csv=r=>'\ufeff'+r.map(x=>x.map(v=>'"'+String(v??'').replace(/"/g,'""')+'"').join(',')).join('\r\n');
+function dl(n,r){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([csv(r)],{type:'text/csv;charset=utf-8'}));a.download='zorrigo-'+n+'-'+today()+'.csv';a.click()}
+function openExport(){openD(`<h2>Exportar a Excel</h2><p class="mut">Se descargan archivos que abren directo en Excel.</p><div class="foot" style="justify-content:flex-start"><button onclick="expo('ordenes')">Órdenes</button><button onclick="expo('clientes')">Clientes</button><button onclick="expo('inventario')">Inventario</button><button onclick="expo('servicios')">Servicios</button><button onclick="closeD()">Cerrar</button></div>`)}
+function expo(k){
+  if(k==='ordenes')dl(k,[['Fecha','Cliente','Teléfono','Moto','Servicio','Estado','Conceptos','Mano de obra','Total','Pagado','Saldo','Próximo servicio'],...db.orders.map(o=>{const c=cl(o.clientId);return [o.date,c?.name,c?.phone,o.bike,o.problem,o.status,o.items.map(i=>i.qty+' x '+i.name).join('; '),o.labor,total(o),o.paid,total(o)-o.paid,o.next]})]);
+  if(k==='clientes')dl(k,[['Nombre','Teléfono','Motos','Servicios'],...db.clients.map(c=>[c.name,c.phone,c.bikes,db.orders.filter(o=>o.clientId===c.id).length])]);
+  if(k==='inventario')dl(k,[['Refacción','Costo','Precio de venta','Cantidad'],...db.parts.map(p=>[p.name,p.cost,p.price,p.qty])]);
+  if(k==='servicios')dl(k,[['Servicio','Precio'],...db.services.map(x=>[x.name,x.price])]);
+}
+
+/* ---------- Fidelidad ---------- */
+let cards=[],goal=8;
+async function loadCards(){try{const d=await api('GET',null,'/api/cards');cards=d.cards;goal=d.goal;if(tab==='loyal')render()}catch(e){toast('No se pudieron cargar las tarjetas')}}
+function vLoyal(){
+  return `<div class="bar"><h2>Tarjetas de fidelidad</h2><div class="acts"><button onclick="openPromo()">Enviar promoción</button><button class="pri" onclick="openCard()">Nueva tarjeta</button></div></div><p class="mut">Cada servicio = 1 sello. Al juntar ${goal}, el cliente canjea su recompensa.</p>`+
+  (cards.length?cards.map(c=>`<div class="row ${c.stamps>=goal?'Lista':''}"><div><b>${esc(c.name)}</b><small>${esc(c.phone)}</small><br><span class="tag">${c.stamps} de ${goal} sellos</span> <small>${c.subs?'Con avisos activados':'Sin avisos'}</small></div><div class="acts" style="flex-wrap:wrap;justify-content:flex-end">${c.stamps>=goal?`<button class="pri" onclick="cardAct('${c.code}','redeem')">Canjear</button>`:`<button class="pri" onclick="cardAct('${c.code}','stamp',1)">+1 sello</button>`}<button onclick="sendCard('${c.code}')">Enviar tarjeta</button><button onclick="cardMenu('${c.code}')" aria-label="Más opciones">⋯</button></div></div>`).join(''):`<div class="empty">Crea la tarjeta de tu primer cliente y envíale el enlace por WhatsApp.</div>`);
+}
+async function cardAct(code,k,d){try{await api('POST',k==='stamp'?{delta:d}:{},'/api/cards/'+code+'/'+k);loadCards()}catch(e){toast('No se pudo actualizar')}}
+function cardMenu(code){openD(`<h2>Opciones de la tarjeta</h2><div class="foot" style="justify-content:flex-start"><button onclick="closeD();cardAct('${code}','stamp',-1)">Quitar un sello</button><button class="dng" onclick="delCard('${code}')">Eliminar tarjeta</button><button onclick="closeD()">Cerrar</button></div>`)}
+async function delCard(code){if(!confirm('¿Eliminar esta tarjeta? El cliente perderá sus sellos.'))return;try{await api('DELETE',null,'/api/cards/'+code);closeD();loadCards()}catch(e){toast('No se pudo eliminar')}}
+function openCard(){cur={name:'',phone:''};openD(`<h2>Nueva tarjeta</h2>${db.clients.length?`<label>Elegir de tus clientes</label><select onchange="pickCl(this.value)"><option value="">— Escribir los datos —</option>${db.clients.map(c=>`<option value="${c.id}">${esc(c.name)}</option>`).join('')}</select>`:''}<label>Nombre</label><input id="cn" data-k="name"><label>Teléfono (10 dígitos)</label><input id="cp" type="tel" data-k="phone"><div class="foot"><button onclick="closeD()">Cancelar</button><button class="pri" onclick="saveCard()">Crear tarjeta</button></div>`)}
+function pickCl(id){const c=cl(id);if(c){cur.name=c.name;cur.phone=c.phone;$('#cn').value=c.name;$('#cp').value=c.phone}}
+async function saveCard(){if(!cur.name.trim()){toast('Escribe el nombre');return}try{await api('POST',{name:cur.name,phone:cur.phone},'/api/cards');closeD();await loadCards();toast('Tarjeta creada. Pulsa «Enviar tarjeta» para mandársela por WhatsApp')}catch(e){toast('No se pudo crear')}}
+function sendCard(code){const c=cards.find(x=>x.code===code);if(!c?.phone){toast('Falta el teléfono del cliente');return}openWa(wa(c.phone,'Hola '+c.name+', esta es tu tarjeta de fidelidad de ZorriGo: '+location.origin+'/tarjeta.html?c='+code+'\nGuárdala en tu pantalla de inicio y pulsa «Activar avisos» para enterarte de las promociones.'))}
+function openPromo(){cur={title:'',body:''};openD(`<h2>Enviar promoción</h2><p class="mut">Le llega como notificación a quienes activaron los avisos en su tarjeta.</p><label>Título</label><input data-k="title" maxlength="60" placeholder="Ej. Afinación con descuento"><label>Mensaje</label><textarea data-k="body" rows="3" maxlength="200" placeholder="Ej. Esta semana, afinación completa a $___. Agenda por WhatsApp."></textarea><div class="foot"><button onclick="closeD()">Cancelar</button><button class="pri" onclick="sendPromo()">Enviar ahora</button></div>`)}
+async function sendPromo(){if(!cur.title.trim()||!cur.body.trim()){toast('Escribe título y mensaje');return}if(!confirm('¿Enviar la promoción ahora?'))return;try{const r=await api('POST',{title:cur.title,body:cur.body},'/api/promo');closeD();toast('Enviada a '+r.sent+' de '+r.total+' teléfonos')}catch(e){toast('No se pudo enviar')}}
 
 /* ---------- Recordatorios ---------- */
 function vRemind(){
@@ -193,7 +245,7 @@ function vMoney(){
 
 /* ---------- Respaldo ---------- */
 function exportar(){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(db)],{type:'application/json'}));a.download='zorrigo-respaldo-'+today()+'.json';a.click();toast('Respaldo descargado')}
-$('#imp').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.clients||!d.orders||!d.parts)throw 0;if(!confirm('Esto reemplaza los datos actuales. ¿Continuar?'))return;db=d;save();render();toast('Respaldo restaurado')}catch(x){toast('Archivo no válido')}};r.readAsText(f);e.target.value=''});
+$('#imp').addEventListener('change',e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=()=>{try{const d=JSON.parse(r.result);if(!d.clients||!d.orders||!d.parts)throw 0;if(!confirm('Esto reemplaza los datos actuales. ¿Continuar?'))return;db=d;db.services=db.services||[];save();render();toast('Respaldo restaurado')}catch(x){toast('Archivo no válido')}};r.readAsText(f);e.target.value=''});
 init();
 </script>
 </body>
