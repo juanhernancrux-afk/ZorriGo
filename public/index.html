@@ -20,6 +20,7 @@ nav{display:flex;gap:4px;overflow-x:auto}
 nav button{flex:none;background:none;border:0;color:#cdd;padding:10px 12px;font:inherit;border-bottom:4px solid transparent;cursor:pointer}
 nav button.on{color:#fff;border-color:var(--sig);font-weight:700}
 main{max-width:820px;margin:0 auto;padding:16px}
+#installApp:not([hidden]){max-width:820px;margin:12px auto 0;padding:0 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}#installHelp{font-size:14px;color:var(--mut)}
 .bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
 h2{margin:0;font-size:20px}
 button,.btn{font:inherit;cursor:pointer;border:1px solid #747474;background:var(--card);color:var(--ink);min-height:44px;padding:9px 14px;border-radius:7px;text-decoration:none;display:inline-flex;align-items:center;justify-content:center}
@@ -54,6 +55,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 </head>
 <body>
 <header><div id="brand" class="brand"><h1>ZorriGo</h1></div><nav id="nav" aria-label="Secciones del taller"></nav></header>
+<section id="installApp" aria-label="Instalar aplicación" hidden><button type="button" id="installButton">Instalar app</button><span id="installHelp" aria-live="polite"></span></section>
 <main id="app"></main>
 <div id="syncIssue" role="alert" hidden style="max-width:820px;margin:12px auto;padding:12px;background:#fff0e4;border:2px solid #b3281c"><b id="syncMessage"></b><div class="acts" style="flex-wrap:wrap;margin-top:8px"><button onclick="downloadDraft()">Descargar borrador sensible</button><button onclick="retryStore()">Reintentar</button><button onclick="reloadStore()">Recargar datos actuales</button></div></div>
 <footer>
@@ -70,7 +72,17 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
 <script>
-if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js',{scope:'/'}).catch(()=>{});
+const installPanel=document.getElementById('installApp'),installHelp=document.getElementById('installHelp'),installMode=window.matchMedia('(display-mode: standalone)');
+const isApple=/iPhone|iPad|iPod/i.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+const installInstructions=isApple?'Safari: Compartir → Agregar a inicio':'En Chrome: menú ⋮ → Instalar aplicación / Agregar a pantalla principal';
+let installPrompt=null;
+function updateInstall(){installPanel.hidden=installMode.matches||navigator.standalone===true;installHelp.textContent=installPrompt?'Pulsa Instalar app para continuar.':installInstructions}
+window.addEventListener('beforeinstallprompt',event=>{if(isApple)return;event.preventDefault();installPrompt=event;updateInstall()});
+window.addEventListener('appinstalled',()=>{installPrompt=null;installPanel.hidden=true});
+if(installMode.addEventListener)installMode.addEventListener('change',updateInstall);else if(installMode.addListener)installMode.addListener(updateInstall);
+document.getElementById('installButton').addEventListener('click',async()=>{if(!installPrompt){installHelp.textContent=installInstructions;return}const event=installPrompt;installPrompt=null;try{await event.prompt()}catch(e){}updateInstall()});
+updateInstall();
 const KEY='zorrigo-v1';
 let db={clients:[],orders:[],parts:[],services:[],promotions:[]},tab='orders',cur=null,q='',fs='Todas';
 let business={name:'ZorriGo',phone:'',address:'',hours:'',logo:''},businessLoaded=false;
@@ -83,7 +95,8 @@ async function flushStore(){if(storeSaving||storeConflict||!storePending)return;
 function retryStore(){if(storeConflict)return;flushStore()}
 function downloadDraft(){const fields=Array.from(document.querySelectorAll('#dlg input:not([type=file]),#dlg textarea,#dlg select')).map(e=>({id:e.id,key:e.dataset.k||'',value:e.type==='checkbox'?e.checked:e.value}));const a=document.createElement('a'),url=URL.createObjectURL(new Blob([JSON.stringify({store:db,editing:cur,fields},null,2)],{type:'application/json'}));a.href=url;a.download='zorrigo-borrador-sensible-'+today()+'.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 async function reloadStore(){if(storeSaving){toast('Espera a que termine el guardado');return}if(!confirm('Se descartarán los cambios locales no guardados. Descarga primero el borrador si deseas conservarlos. ¿Recargar?'))return;try{const data=await api('GET',null,'/api/data',true);clearTimeout(st);db=Object.assign({clients:[],orders:[],parts:[],services:[],promotions:[]},data);db.promotions=Array.isArray(db.promotions)?db.promotions:[];storeConflict=false;storePending=false;cur=null;if($('#dlg').open)closeD();clearSyncIssue();render();toast('Datos actuales cargados')}catch(e){toast('No se pudieron recargar los datos; tu edición sigue aquí')}}
-async function init(){for(;;){try{const d=await api('GET',null,'/api/data',true);db=Object.assign(db,d);db.promotions=Array.isArray(db.promotions)?db.promotions:[];localStorage.setItem('sp',PASS);try{business=await api('GET',null,'/api/business');businessLoaded=true}catch(e){toast('No se pudo cargar la configuración')}render();$('#wab').checked=localStorage.getItem('wab')!=='0';return}catch(e){if(e.message==='401'){PASS=prompt('Contraseña de ZorriGo:')||'';if(!PASS)continue}else{toast('Sin conexión con el servidor');return}}}}
+function showLogin(message=''){$('#app').innerHTML='<h2>Acceso al taller</h2><form id="loginForm"><label for="loginPassword">Contraseña de ZorriGo</label><input id="loginPassword" type="password" autocomplete="current-password" required><p id="loginError" role="alert"></p><button class="pri" type="submit">Ingresar</button></form>';$('#loginError').textContent=message;$('#loginForm').addEventListener('submit',event=>{event.preventDefault();PASS=$('#loginPassword').value;init()})}
+async function init(){if(!PASS){showLogin();return}try{const d=await api('GET',null,'/api/data',true);db=Object.assign(db,d);db.promotions=Array.isArray(db.promotions)?db.promotions:[];localStorage.setItem('sp',PASS);try{business=await api('GET',null,'/api/business');businessLoaded=true}catch(e){toast('No se pudo cargar la configuración')}render();$('#wab').checked=localStorage.getItem('wab')!=='0'}catch(e){if(e.message==='401'){PASS='';localStorage.removeItem('sp');showLogin('Contraseña incorrecta. Inténtalo de nuevo.')}else{showLogin('Sin conexión con el servidor. Inténtalo de nuevo.')}}}
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeArg=s=>encodeURIComponent(String(s??'')).replace(/'/g,'%27');
