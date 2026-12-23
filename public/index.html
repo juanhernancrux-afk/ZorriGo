@@ -3,6 +3,10 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#191919">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon-192.png">
 <title>ZorriGo · Administración del taller</title>
 <style>
 :root{--ink:#191919;--paper:#f5f3f0;--card:#fff;--line:#d7d1ca;--sig:#f48b28;--red:#b3281c;--grn:#326644;--mut:#535963;}
@@ -66,6 +70,7 @@ button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-vis
 <dialog id="dlg"></dialog>
 <div id="toast" role="status"></div>
 <script>
+if('serviceWorker' in navigator)navigator.serviceWorker.register('/sw.js').catch(()=>{});
 const KEY='zorrigo-v1';
 let db={clients:[],orders:[],parts:[],services:[],promotions:[]},tab='orders',cur=null,q='',fs='Todas';
 let business={name:'ZorriGo',phone:'',address:'',hours:'',logo:''},businessLoaded=false;

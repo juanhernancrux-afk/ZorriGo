@@ -241,9 +241,9 @@ app.get('/manifest.webmanifest', (req, res) => {
   const c = okCode(req.query.c) ? req.query.c : '';
   res.type('application/manifest+json').json({
     name: 'ZorriGo', short_name: 'ZorriGo', lang: 'es',
-    start_url: '/tarjeta.html' + (c ? '?c=' + c : ''), scope: '/',
-    display: 'standalone', background_color: '#23272c', theme_color: '#23272c',
-    icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png' }]
+    start_url: c ? '/tarjeta.html?c=' + c : '/', scope: '/',
+    display: 'standalone', background_color: '#191919', theme_color: '#191919',
+    icons: [{ src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any maskable' }, { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any maskable' }]
   });
 });
 app.get('/p/vapid', (req, res) => res.json({ key: vapidPublic }));
