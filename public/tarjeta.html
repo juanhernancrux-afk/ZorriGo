@@ -6,7 +6,7 @@
 <link rel="icon" href="/icon-192.png">
 <link rel="manifest" id="mf" href="/manifest.webmanifest">
 <style>
-:root{--ink:#23272c;--sig:#f0c20a;--paper:#eef0ec}
+:root{--ink:#191919;--sig:#f48b28;--paper:#f5f3f0}
 *{box-sizing:border-box}
 body{margin:0;background:var(--paper);color:var(--ink);font:17px/1.45 "Segoe UI",system-ui,sans-serif}
 header{background:var(--ink);color:#fff;padding:14px 16px}
@@ -24,7 +24,7 @@ button{font:inherit;font-weight:700;width:100%;padding:13px;border:0;border-radi
 button:focus-visible{outline:3px solid #1a6fd4;outline-offset:2px}
 small{color:#566;display:block;margin-top:10px}
 </style></head><body>
-<header><h1>ZORRI<span>GO</span></h1></header>
+<header><div id="brand" style="display:flex;align-items:center;gap:10px"><h1>ZorriGo</h1></div></header>
 <main id="app"><p>Cargando tu tarjeta…</p></main>
 <script>
 const $=s=>document.querySelector(s);
@@ -33,6 +33,7 @@ let code=new URLSearchParams(location.search).get('c')||'';
 try{if(code)localStorage.setItem('zc',code);else code=localStorage.getItem('zc')||''}catch(e){}
 if(code)$('#mf').href='/manifest.webmanifest?c='+encodeURIComponent(code);
 let st='';
+async function loadBrand(){try{const r=await fetch('/p/business');if(!r.ok)return;const d=await r.json();$('#brand').innerHTML=`${d.logo?`<img src="${esc(d.logo)}" alt="" style="width:42px;height:42px;object-fit:contain;background:white;border-radius:6px">`:''}<h1>${esc(d.name||'ZorriGo')}</h1>`}catch(e){}}
 async function load(){
   if(!code){$('#app').innerHTML='<p>Abre el enlace de tu tarjeta que te envió ZorriGo por WhatsApp.</p>';return}
   try{
@@ -41,9 +42,8 @@ async function load(){
     $('#app').innerHTML=`<div class="card"><h2>Hola, ${esc(d.name)}</h2><p>Tarjeta de fidelidad</p>
     <div class="grid">${Array.from({length:d.goal},(_,i)=>`<div class="st ${i<n?'on':''}">${i<n?'✓':i+1}</div>`).join('')}</div>
     <div class="msg">${left>0?`Te faltan ${left} ${left===1?'servicio':'servicios'} para: ${esc(d.reward)}`:`¡Ya ganaste! ${esc(d.reward)}. Pídelo en tu próxima visita.`}</div></div>
-    ${d.promo?`<div class="box"><b>🔔 ${esc(d.promo.title)}</b>${esc(d.promo.body)}<small>${esc(d.promo.date)}</small></div>`:''}
-    <button onclick="activar()">Activar avisos de promociones</button><small id="st"></small>
-    <small>Usamos tus datos solo para tu tarjeta y para avisarte de promociones de ZorriGo. Puedes desactivar los avisos cuando quieras desde los ajustes de tu navegador.</small>`;
+    <button onclick="activar()">Activar avisos del navegador</button><small id="st"></small>
+    <small>Los avisos del navegador son independientes de tu autorización para promociones por WhatsApp. Puedes desactivarlos desde los ajustes de tu navegador.</small>`;
     msg(st);
   }catch(e){$('#app').innerHTML='<p>No encontramos esta tarjeta. Pídele a ZorriGo que te envíe el enlace de nuevo.</p>'}
 }
@@ -57,8 +57,8 @@ async function activar(){
     const {key}=await (await fetch('/p/vapid')).json();
     const sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:b64(key)});
     const r=await fetch('/p/subscribe',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({code,sub})});
-    msg(r.ok?'✅ Avisos activados. Te llegarán las promociones de ZorriGo.':'No se pudo activar. Intenta de nuevo.');
+    msg(r.ok?'Avisos del navegador activados.':'No se pudo activar. Intenta de nuevo.');
   }catch(e){msg('No se pudo activar los avisos en este teléfono.')}
 }
-load();
+loadBrand();load();
 </script></body></html>

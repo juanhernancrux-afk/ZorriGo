@@ -30,7 +30,8 @@ app.use('/api', (req, res, next) => {
 
 app.get('/api/data', async (req, res) => {
   try {
-    const r = await pool.query('SELECT data FROM store WHERE id = 1');
+    const r = await pool.query('SELECT data, revision FROM store WHERE id = 1');
+    res.set('X-Store-Revision', r.rows[0] ? String(r.rows[0].revision) : '0');
     res.json(r.rows[0] ? r.rows[0].data : {});
   } catch (e) { console.error(e); res.status(500).json({ error: 'Error de base de datos' }); }
 });
@@ -39,24 +40,35 @@ app.put('/api/data', async (req, res) => {
   const d = req.body;
   if (!d || !Array.isArray(d.clients) || !Array.isArray(d.orders) || !Array.isArray(d.parts))
     return res.status(400).json({ error: 'Datos no válidos' });
+  const stages = ['Recibida', 'En proceso', 'Lista', 'Entregada'];
+  const object = value => value && typeof value === 'object' && !Array.isArray(value);
+  if (d.checklistTemplate !== undefined && (!object(d.checklistTemplate) || !stages.every(stage => Array.isArray(d.checklistTemplate[stage]) && d.checklistTemplate[stage].length <= 40 && d.checklistTemplate[stage].every(text => typeof text === 'string' && text.length <= 200))))
+    return res.status(400).json({ error: 'Plantilla de checklist no válida' });
+  if (d.orders.some(order => order && order.stageChecklist !== undefined && (!object(order.stageChecklist) || !stages.every(stage => Array.isArray(order.stageChecklist[stage]) && order.stageChecklist[stage].every(item => object(item) && typeof item.text === 'string' && (item.checkedAt === null || typeof item.checkedAt === 'string'))))))
+    return res.status(400).json({ error: 'Checklist de orden no válido' });
+  const revision = req.get('x-store-revision');
+  if (typeof revision !== 'string' || !/^(0|[1-9]\d{0,17})$/.test(revision)) return res.status(428).json({ error: 'Recarga los datos antes de guardar' });
   try {
-    await pool.query(
-      `INSERT INTO store (id, data, updated) VALUES (1, $1, now())
-       ON CONFLICT (id) DO UPDATE SET data = $1, updated = now()`, [d]);
-    res.json({ ok: true });
+    let result = await pool.query('UPDATE store SET data = $1, revision = revision + 1, updated = now() WHERE id = 1 AND revision = $2::bigint RETURNING revision', [d, revision]);
+    if (!result.rows.length && revision === '0') result = await pool.query('INSERT INTO store (id, data, revision, updated) VALUES (1, $1, 1, now()) ON CONFLICT (id) DO NOTHING RETURNING revision', [d]);
+    if (!result.rows.length) return res.status(409).json({ error: 'Otra persona guardó cambios. Conserva tu borrador y recarga antes de volver a aplicar.' });
+    res.json({ ok: true, revision: String(result.rows[0].revision) });
   } catch (e) { console.error(e); res.status(500).json({ error: 'Error de base de datos' }); }
 });
 
 
 // ---------- Tarjeta de fidelidad y avisos ----------
-const GOAL = +process.env.STAMP_GOAL || 8;
-const REWARD = process.env.REWARD || 'Descuento en tu próximo servicio';
+const GOAL = 10;
+const REWARD = 'Cambio de aceite, bujía, balatas delantera y trasera y lavado de carburador, incluyendo refacciones y mano de obra';
 let vapidPublic = '';
 const ah = fn => (req, res) => fn(req, res).catch(e => { console.error(e); res.status(500).json({ error: 'Error del servidor' }); });
 const okCode = c => /^[a-f0-9]{10}$/.test(String(c || ''));
 
 async function initLoyalty() {
   await pool.query(`CREATE TABLE IF NOT EXISTS cards (code text PRIMARY KEY, name text NOT NULL, phone text, stamps int NOT NULL DEFAULT 0, created timestamptz DEFAULT now())`);
+  await pool.query('ALTER TABLE cards ADD COLUMN IF NOT EXISTS client_id text');
+  await pool.query('CREATE UNIQUE INDEX IF NOT EXISTS cards_client_id_unique ON cards (client_id) WHERE client_id IS NOT NULL');
+  await pool.query(`CREATE TABLE IF NOT EXISTS loyalty_events (id bigserial PRIMARY KEY, card_code text NOT NULL REFERENCES cards(code), client_id text NOT NULL, order_id text UNIQUE, kind text NOT NULL CHECK (kind IN ('stamp', 'redeem')), created timestamptz NOT NULL DEFAULT now())`);
   await pool.query(`CREATE TABLE IF NOT EXISTS subs (endpoint text PRIMARY KEY, code text, data jsonb NOT NULL)`);
   await pool.query(`CREATE TABLE IF NOT EXISTS settings (k text PRIMARY KEY, v jsonb NOT NULL)`);
   const r = await pool.query("SELECT v FROM settings WHERE k = 'vapid'");
@@ -68,6 +80,161 @@ async function initLoyalty() {
   vapidPublic = keys.publicKey;
   webpush.setVapidDetails(process.env.CONTACT_MAILTO || 'mailto:contacto@zorrigo.mx', keys.publicKey, keys.privateKey);
 }
+
+function validLogo(value) {
+  if (value === '') return true;
+  if (typeof value !== 'string' || value.length > 90000) return false;
+  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) return false;
+  const bytes = Buffer.from(match[2], 'base64');
+  if (bytes.length > 65536 || bytes.toString('base64') !== match[2]) return false;
+  let width = 0, height = 0;
+  if (match[1] === 'png') {
+    if (bytes.length < 45 || !bytes.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])) || bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR' || bytes.toString('ascii', bytes.length - 8, bytes.length - 4) !== 'IEND') return false;
+    width = bytes.readUInt32BE(16); height = bytes.readUInt32BE(20);
+  } else {
+    if (bytes.length < 12 || bytes[0] !== 255 || bytes[1] !== 216 || bytes[bytes.length - 2] !== 255 || bytes[bytes.length - 1] !== 217) return false;
+    let pos = 2;
+    while (pos + 4 <= bytes.length) {
+      if (bytes[pos++] !== 255) return false;
+      while (bytes[pos] === 255) pos++;
+      const marker = bytes[pos++];
+      if (marker === 218 || marker === 217) break;
+      if (marker === 1 || (marker >= 208 && marker <= 215)) continue;
+      if (pos + 2 > bytes.length) return false;
+      const size = bytes.readUInt16BE(pos);
+      if (size < 2 || pos + size > bytes.length) return false;
+      if ([192,193,194,195,197,198,199,201,202,203,205,206,207].includes(marker)) {
+        if (size < 8) return false;
+        height = bytes.readUInt16BE(pos + 3); width = bytes.readUInt16BE(pos + 5);
+        break;
+      }
+      pos += size;
+    }
+  }
+  return width > 0 && height > 0 && width <= 1024 && height <= 1024;
+}
+function businessData(value) {
+  const data = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return { name: typeof data.name === 'string' ? data.name.trim().slice(0, 80) || 'ZorriGo' : 'ZorriGo', phone: typeof data.phone === 'string' ? data.phone.slice(0, 40) : '', address: typeof data.address === 'string' ? data.address.slice(0, 200) : '', hours: typeof data.hours === 'string' ? data.hours.slice(0, 200) : '', logo: validLogo(data.logo || '') ? data.logo || '' : '' };
+}
+app.get('/api/business', ah(async (req, res) => {
+  const result = await pool.query("SELECT v FROM settings WHERE k = 'business'");
+  res.json(businessData(result.rows[0]?.v));
+}));
+app.put('/api/business', ah(async (req, res) => {
+  const value = req.body;
+  if (!value || typeof value !== 'object' || Array.isArray(value) || !['name','phone','address','hours','logo'].every(k => typeof value[k] === 'string') || !value.name.trim() || value.name.length > 80 || value.phone.length > 40 || value.address.length > 200 || value.hours.length > 200 || !validLogo(value.logo)) return res.status(400).json({ error: 'Datos o logotipo no válidos' });
+  const data = businessData(value);
+  await pool.query("INSERT INTO settings (k, v) VALUES ('business', $1) ON CONFLICT (k) DO UPDATE SET v = $1", [data]);
+  res.json(data);
+}));
+app.get('/p/business', ah(async (req, res) => {
+  const result = await pool.query("SELECT v FROM settings WHERE k = 'business'");
+  const data = businessData(result.rows[0]?.v);
+  res.json({ name: data.name, logo: data.logo });
+}));
+
+const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
+const checksum = value => crypto.createHmac('sha256', process.env.BACKUP_INTEGRITY_KEY || PASS).update(JSON.stringify(canonical(value))).digest('hex');
+const plain = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const validDate = value => typeof value === 'string' && Number.isFinite(Date.parse(value));
+function validateBackup(file) {
+  if (!plain(file) || file.format !== 'zorrigo-taller-fidelidad' || file.version !== 1 || !validDate(file.exported_at) || typeof file.checksum !== 'string' || !/^[a-f0-9]{64}$/.test(file.checksum)) return false;
+  const { checksum: digest, ...payload } = file;
+  if (checksum(payload) !== digest || !plain(file.store) || !['clients','orders','parts'].every(key => Array.isArray(file.store[key]) && file.store[key].every(plain)) || !['services','promotions'].every(key => file.store[key] === undefined || (Array.isArray(file.store[key]) && file.store[key].every(plain))) || !Array.isArray(file.cards) || !Array.isArray(file.loyalty_events) || !plain(file.business)) return false;
+  const b = file.business;
+  if (!['name','phone','address','hours','logo'].every(key => typeof b[key] === 'string') || !b.name.trim() || b.name.length > 80 || b.phone.length > 40 || b.address.length > 200 || b.hours.length > 200 || !validLogo(b.logo)) return false;
+  const codes = new Set(), clients = new Set();
+  for (const card of file.cards) {
+    if (!plain(card) || !okCode(card.code) || codes.has(card.code) || typeof card.name !== 'string' || (card.phone !== null && typeof card.phone !== 'string') || !Number.isInteger(card.stamps) || card.stamps < 0 || card.stamps > 2147483647 || (card.created !== null && !validDate(card.created)) || (card.client_id !== null && (typeof card.client_id !== 'string' || !card.client_id || clients.has(card.client_id)))) return false;
+    codes.add(card.code); if (card.client_id !== null) clients.add(card.client_id);
+  }
+  const ids = new Set(), orders = new Set();
+  for (const event of file.loyalty_events) {
+    const id = String(event?.id || '');
+    if (!plain(event) || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n || ids.has(id) || !codes.has(event.card_code) || typeof event.client_id !== 'string' || !event.client_id || !['stamp','redeem'].includes(event.kind) || !validDate(event.created) || (event.order_id !== null && (typeof event.order_id !== 'string' || !event.order_id || orders.has(event.order_id)))) return false;
+    ids.add(id); if (event.order_id !== null) orders.add(event.order_id);
+  }
+  return true;
+}
+async function lockRestore(conn) { await conn.query('LOCK TABLE store, cards, loyalty_events, settings IN ACCESS EXCLUSIVE MODE'); }
+async function restoreState(conn) {
+  const store = await conn.query('SELECT data, revision FROM store WHERE id = 1');
+  const cards = await conn.query('SELECT code, name, phone, stamps, created, client_id FROM cards ORDER BY code');
+  const events = await conn.query('SELECT id, card_code, client_id, order_id, kind, created FROM loyalty_events ORDER BY id');
+  const business = await conn.query("SELECT v FROM settings WHERE k = 'business'");
+  return JSON.parse(JSON.stringify({ store: store.rows[0]?.data ?? null, revision: String(store.rows[0]?.revision ?? '0'), cards: cards.rows, loyalty_events: events.rows, business: business.rows[0]?.v ?? null }));
+}
+async function writeRestoreState(conn, state) {
+  await conn.query('DELETE FROM loyalty_events');
+  await conn.query('DELETE FROM cards');
+  await conn.query('INSERT INTO cards (code, name, phone, stamps, created, client_id) SELECT code, name, phone, stamps, created, client_id FROM jsonb_to_recordset($1::jsonb) AS x(code text, name text, phone text, stamps int, created timestamptz, client_id text)', [JSON.stringify(state.cards)]);
+  await conn.query('INSERT INTO loyalty_events (id, card_code, client_id, order_id, kind, created) SELECT id, card_code, client_id, order_id, kind, created FROM jsonb_to_recordset($1::jsonb) AS x(id bigint, card_code text, client_id text, order_id text, kind text, created timestamptz)', [JSON.stringify(state.loyalty_events)]);
+  if (state.business === null) await conn.query("DELETE FROM settings WHERE k = 'business'");
+  else await conn.query("INSERT INTO settings (k, v) VALUES ('business', $1) ON CONFLICT (k) DO UPDATE SET v = $1", [state.business]);
+  const store = state.store ?? {clients:[],orders:[],parts:[],services:[],promotions:[]};
+  const result = await conn.query('INSERT INTO store (id, data, revision, updated) VALUES (1, $1, 1, now()) ON CONFLICT (id) DO UPDATE SET data = $1, revision = store.revision + 1, updated = now() RETURNING revision', [store]);
+  await conn.query("SELECT setval(pg_get_serial_sequence('loyalty_events', 'id'), GREATEST((SELECT last_value FROM loyalty_events_id_seq), COALESCE((SELECT MAX(id) FROM loyalty_events), 1)), true)");
+  return String(result.rows[0].revision);
+}
+app.get('/api/backup', ah(async (req, res) => {
+  const conn = await pool.connect();
+  let snapshot;
+  try {
+    await conn.query('BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
+    const store = await conn.query('SELECT data, transaction_timestamp() AS exported_at FROM store WHERE id = 1');
+    if (store.rows.length !== 1 || !store.rows[0].data || !Array.isArray(store.rows[0].data.clients) || !Array.isArray(store.rows[0].data.orders) || !Array.isArray(store.rows[0].data.parts)) throw new Error('Datos del taller no disponibles');
+    const cards = await conn.query('SELECT code, name, phone, stamps, created, client_id FROM cards ORDER BY code');
+    const events = await conn.query('SELECT id, card_code, client_id, order_id, kind, created FROM loyalty_events ORDER BY id');
+    const business = await conn.query("SELECT v FROM settings WHERE k = 'business'");
+    snapshot = { format: 'zorrigo-taller-fidelidad', version: 1, exported_at: store.rows[0].exported_at, store: store.rows[0].data, cards: cards.rows, loyalty_events: events.rows, business: businessData(business.rows[0]?.v) };
+    await conn.query('COMMIT');
+  } catch (e) {
+    await conn.query('ROLLBACK');
+    throw e;
+  } finally { conn.release(); }
+  const payload = JSON.parse(JSON.stringify(snapshot));
+  res.set('Cache-Control', 'no-store');
+  res.json({ ...payload, checksum: checksum(payload) });
+}));
+
+app.post('/api/backup/validate', ah(async (req, res) => {
+  const file = req.body?.backup;
+  if (!validateBackup(file)) return res.status(400).json({ error: 'Respaldo incompleto, alterado o sin firma verificable' });
+  return transaction(res, async conn => {
+    await lockRestore(conn);
+    const guard = checksum(await restoreState(conn));
+    return { exported_at: file.exported_at, clients: file.store.clients.length, orders: file.store.orders.length, cards: file.cards.length, events: file.loyalty_events.length, guard };
+  });
+}));
+app.post('/api/restore', ah(async (req, res) => {
+  const { backup, confirmation, revision, guard } = req.body || {};
+  if (confirmation !== 'RESTAURAR' || !/^(0|[1-9]\d{0,17})$/.test(String(revision ?? '')) || typeof guard !== 'string' || !/^[a-f0-9]{64}$/.test(guard) || !validateBackup(backup)) return res.status(400).json({ error: 'Respaldo o confirmación no válidos' });
+  return transaction(res, async conn => {
+    await lockRestore(conn);
+    const before = await restoreState(conn);
+    if (before.revision !== String(revision) || checksum(before) !== guard) throw reject('Los datos cambiaron desde la revisión. Recarga y revisa el respaldo nuevamente.', 409);
+    const nextRevision = await writeRestoreState(conn, {store:backup.store,cards:backup.cards,loyalty_events:backup.loyalty_events,business:backup.business});
+    const after = await restoreState(conn);
+    await conn.query('INSERT INTO restore_undo (id, snapshot, guard) VALUES (1, $1, $2) ON CONFLICT (id) DO UPDATE SET snapshot = $1, guard = $2', [before, checksum(after)]);
+    return { ok:true, revision:nextRevision };
+  });
+}));
+app.post('/api/restore/undo', ah(async (req, res) => {
+  const { confirmation, revision } = req.body || {};
+  if (confirmation !== 'DESHACER' || !/^(0|[1-9]\d{0,17})$/.test(String(revision ?? ''))) return res.status(400).json({ error: 'Confirmación no válida' });
+  return transaction(res, async conn => {
+    await lockRestore(conn);
+    const current = await restoreState(conn);
+    const undo = await conn.query('SELECT snapshot, guard FROM restore_undo WHERE id = 1 FOR UPDATE');
+    if (!undo.rows.length) throw reject('No hay restauración para deshacer', 404);
+    if (current.revision !== String(revision) || checksum(current) !== undo.rows[0].guard) throw reject('Los datos cambiaron desde la restauración; no se puede deshacer sin perder cambios.', 409);
+    const nextRevision = await writeRestoreState(conn, undo.rows[0].snapshot);
+    await conn.query('DELETE FROM restore_undo WHERE id = 1');
+    return { ok:true, revision:nextRevision };
+  });
+}));
 
 // Rutas públicas (las usa el cliente desde su tarjeta; el código de la tarjeta es secreto)
 app.get('/manifest.webmanifest', (req, res) => {
@@ -84,8 +251,7 @@ app.get('/p/card/:code', ah(async (req, res) => {
   if (!okCode(req.params.code)) return res.status(404).json({ error: 'No existe' });
   const c = (await pool.query('SELECT name, stamps FROM cards WHERE code = $1', [req.params.code])).rows[0];
   if (!c) return res.status(404).json({ error: 'No existe' });
-  const p = (await pool.query("SELECT v FROM settings WHERE k = 'promo'")).rows[0];
-  res.json({ name: c.name, stamps: c.stamps, goal: GOAL, reward: REWARD, promo: p ? p.v : null });
+  res.json({ name: c.name, stamps: c.stamps, goal: GOAL, reward: REWARD });
 }));
 app.post('/p/subscribe', ah(async (req, res) => {
   const { code, sub } = req.body || {};
@@ -98,7 +264,7 @@ app.post('/p/subscribe', ah(async (req, res) => {
 
 // Rutas del taller (protegidas con la contraseña)
 app.get('/api/cards', ah(async (req, res) => {
-  const r = await pool.query('SELECT c.code, c.name, c.phone, c.stamps, (SELECT count(*) FROM subs s WHERE s.code = c.code)::int AS subs FROM cards c ORDER BY c.name');
+  const r = await pool.query('SELECT c.code, c.name, c.phone, c.client_id, c.stamps, (SELECT count(*) FROM subs s WHERE s.code = c.code)::int AS subs FROM cards c ORDER BY c.name');
   res.json({ goal: GOAL, cards: r.rows });
 }));
 app.post('/api/cards', ah(async (req, res) => {
@@ -108,43 +274,80 @@ app.post('/api/cards', ah(async (req, res) => {
   await pool.query('INSERT INTO cards (code, name, phone) VALUES ($1, $2, $3)', [code, name, String(req.body.phone || '').slice(0, 30)]);
   res.json({ code });
 }));
-app.post('/api/cards/:code/stamp', ah(async (req, res) => {
-  const d = Number(req.body.delta) === -1 ? -1 : 1;
-  const r = await pool.query('UPDATE cards SET stamps = GREATEST(0, LEAST($2::int, stamps + $3::int)) WHERE code = $1 RETURNING stamps', [req.params.code, GOAL, d]);
-  res.json({ stamps: r.rows[0] ? r.rows[0].stamps : null });
-}));
-app.post('/api/cards/:code/redeem', ah(async (req, res) => {
-  await pool.query('UPDATE cards SET stamps = 0 WHERE code = $1 AND stamps >= $2::int', [req.params.code, GOAL]);
-  res.json({ ok: true });
-}));
-app.delete('/api/cards/:code', ah(async (req, res) => {
-  await pool.query('DELETE FROM subs WHERE code = $1', [req.params.code]);
-  await pool.query('DELETE FROM cards WHERE code = $1', [req.params.code]);
-  res.json({ ok: true });
-}));
-app.post('/api/promo', ah(async (req, res) => {
-  const title = String(req.body.title || '').trim().slice(0, 60);
-  const body = String(req.body.body || '').trim().slice(0, 200);
-  if (!title || !body) return res.status(400).json({ error: 'Falta título o mensaje' });
-  await pool.query("INSERT INTO settings (k, v) VALUES ('promo', $1) ON CONFLICT (k) DO UPDATE SET v = $1", [{ title, body, date: new Date().toISOString().slice(0, 10) }]);
-  const subs = (await pool.query('SELECT endpoint, data FROM subs')).rows;
-  const payload = JSON.stringify({ title, body });
-  let sent = 0, removed = 0;
-  await Promise.all(subs.map(async s => {
-    try { await webpush.sendNotification(s.data, payload); sent++; }
-    catch (e) {
-      if (e.statusCode === 404 || e.statusCode === 410) { removed++; await pool.query('DELETE FROM subs WHERE endpoint = $1', [s.endpoint]); }
-      else console.error('push', e.statusCode || e.message);
-    }
-  }));
-  res.json({ sent, removed, total: subs.length });
-}));
+const reject = (message, status = 400) => Object.assign(new Error(message), { status });
+async function transaction(res, fn) {
+  const conn = await pool.connect();
+  try {
+    await conn.query('BEGIN');
+    const result = await fn(conn);
+    await conn.query('COMMIT');
+    res.json(result);
+  } catch (e) {
+    await conn.query('ROLLBACK');
+    if (e.status) return res.status(e.status).json({ error: e.message });
+    if (e.code === '23505') return res.status(409).json({ error: 'Cliente u orden ya registrados' });
+    throw e;
+  } finally { conn.release(); }
+}
+async function storedData(conn) {
+  const result = await conn.query('SELECT data FROM store WHERE id = 1 FOR UPDATE');
+  if (!result.rows[0]) throw reject('No hay datos del taller');
+  return result.rows[0].data;
+}
+app.post('/api/cards/:code/link', ah(async (req, res) => transaction(res, async conn => {
+  const id = req.body.clientId;
+  if (typeof id !== 'string' || !id) throw reject('Selecciona un cliente');
+  const data = await storedData(conn);
+  if (!Array.isArray(data.clients) || data.clients.filter(c => c && c.id === id).length !== 1) throw reject('Cliente no encontrado o ambiguo');
+  const result = await conn.query('SELECT client_id FROM cards WHERE code = $1 FOR UPDATE', [req.params.code]);
+  if (!result.rows[0]) throw reject('Tarjeta no encontrada', 404);
+  if (result.rows[0].client_id && result.rows[0].client_id !== id) throw reject('La tarjeta ya está vinculada', 409);
+  await conn.query('UPDATE cards SET client_id = $2 WHERE code = $1', [req.params.code, id]);
+  return { ok: true };
+})));
+app.post('/api/cards/:code/stamp', ah(async (req, res) => transaction(res, async conn => {
+  const id = req.body.orderId;
+  if (typeof id !== 'string' || !id) throw reject('Selecciona una orden');
+  const data = await storedData(conn);
+  const orders = Array.isArray(data.orders) ? data.orders.filter(o => o && o.id === id) : [];
+  if (orders.length !== 1) throw reject('Orden no encontrada o ambigua');
+  const order = orders[0];
+  const cards = await conn.query('SELECT client_id, stamps FROM cards WHERE code = $1 FOR UPDATE', [req.params.code]);
+  const card = cards.rows[0];
+  if (!card) throw reject('Tarjeta no encontrada', 404);
+  if (!card.client_id || card.client_id !== order.clientId || !Array.isArray(data.clients) || data.clients.filter(c => c && c.id === card.client_id).length !== 1) throw reject('La orden no corresponde a un cliente vinculado');
+  const validNumber = n => typeof n === 'number' && Number.isFinite(n) && n >= 0;
+  if (!validNumber(order.labor) || !validNumber(order.paid) || !Array.isArray(order.items) || order.items.some(i => !i || !validNumber(i.qty) || !validNumber(i.price))) throw reject('Importes de la orden no válidos');
+  const total = order.items.reduce((sum, item) => sum + item.qty * item.price, order.labor);
+  if (!Number.isFinite(total) || total < 250 || order.paid < total) throw reject('La orden debe estar pagada y ser de al menos $250');
+  await conn.query("INSERT INTO loyalty_events (card_code, client_id, order_id, kind) VALUES ($1, $2, $3, 'stamp')", [req.params.code, card.client_id, id]);
+  const updated = await conn.query('UPDATE cards SET stamps = stamps + 1 WHERE code = $1 RETURNING stamps', [req.params.code]);
+  return { stamps: updated.rows[0].stamps };
+})));
+app.post('/api/cards/:code/redeem', ah(async (req, res) => transaction(res, async conn => {
+  const result = await conn.query('UPDATE cards SET stamps = stamps - $2 WHERE code = $1 AND client_id IS NOT NULL AND stamps >= $2 RETURNING client_id, stamps', [req.params.code, GOAL]);
+  if (!result.rows[0]) throw reject('Tarjeta no vinculada o sellos insuficientes');
+  await conn.query("INSERT INTO loyalty_events (card_code, client_id, kind) VALUES ($1, $2, 'redeem')", [req.params.code, result.rows[0].client_id]);
+  return { ok: true, stamps: result.rows[0].stamps };
+})));
+app.delete('/api/cards/:code', ah(async (req, res) => transaction(res, async conn => {
+  const card = await conn.query('SELECT code FROM cards WHERE code = $1 FOR UPDATE', [req.params.code]);
+  if (!card.rows[0]) throw reject('Tarjeta no encontrada', 404);
+  const events = await conn.query('SELECT 1 FROM loyalty_events WHERE card_code = $1 LIMIT 1', [req.params.code]);
+  if (events.rows.length) throw reject('No se puede eliminar una tarjeta con historial', 409);
+  await conn.query('DELETE FROM subs WHERE code = $1', [req.params.code]);
+  await conn.query('DELETE FROM cards WHERE code = $1', [req.params.code]);
+  return { ok: true };
+})));
+app.post('/api/promo', (req, res) => res.status(410).json({ error: 'Envío masivo deshabilitado; usa promociones con consentimiento' }));
 
 app.use(express.static(path.join(__dirname, 'public')));
 
 (async () => {
   await pool.query(`CREATE TABLE IF NOT EXISTS store (
     id int PRIMARY KEY, data jsonb NOT NULL, updated timestamptz DEFAULT now())`);
+  await pool.query('ALTER TABLE store ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0');
   await initLoyalty();
+  await pool.query('CREATE TABLE IF NOT EXISTS restore_undo (id int PRIMARY KEY CHECK (id = 1), snapshot jsonb NOT NULL, guard text NOT NULL)');
   app.listen(process.env.PORT || 3000, () => console.log('ZorriGo listo'));
 })().catch(e => { console.error(e); process.exit(1); });
