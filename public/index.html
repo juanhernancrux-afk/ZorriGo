@@ -16,9 +16,9 @@ header{background:#151515;color:#fff;padding:12px 16px 0;position:sticky;top:0;z
 .brand{display:flex;align-items:center;gap:10px}.brand img{width:42px;height:42px;object-fit:contain;border-radius:6px;background:#fff}.brand h1{overflow-wrap:anywhere}
 h1{margin:0 0 8px;font:800 26px "Arial Narrow","Bahnschrift",Impact,sans-serif;letter-spacing:.5px}
 h1 span{color:var(--sig)}
-nav{display:flex;gap:4px;overflow-x:auto}
-nav button{flex:none;background:none;border:0;color:#cdd;padding:10px 12px;font:inherit;border-bottom:4px solid transparent;cursor:pointer}
-nav button.on{color:#fff;border-color:var(--sig);font-weight:700}
+nav{display:flex;align-items:center;gap:10px;padding:6px 0 12px}
+nav label{color:#fff;font-weight:700;margin:0;white-space:nowrap}
+nav select{width:min(100%,360px);min-width:0;min-height:48px;border:2px solid var(--sig);font-weight:600}
 main{max-width:820px;margin:0 auto;padding:16px}
 #installApp:not([hidden]){max-width:820px;margin:12px auto 0;padding:0 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}#installHelp{font-size:14px;color:var(--mut)}
 .bar{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:12px}
@@ -50,7 +50,7 @@ footer{max-width:820px;margin:20px auto;padding:0 16px 30px;display:flex;gap:8px
 .picker-list{max-height:240px;overflow:auto;border:1px solid var(--line);border-radius:6px}.picker-list button{display:block;width:100%;text-align:left;border:0;border-radius:0;overflow-wrap:anywhere}.picker-list button[aria-selected="true"]{background:#ffe1bd}.picker-list small{display:block;color:var(--mut)}.count{display:block;margin:8px 0;color:var(--mut)}
 button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,a:focus-visible{outline:3px solid #bd260d;outline-offset:2px}
 .stages{display:flex;gap:5px;flex-wrap:wrap;margin:8px 0}.stage{border-radius:6px;background:#eee;padding:5px 8px;font-size:13px}.stage.current{background:#191919;color:#fff;font-weight:700}.check-row{display:flex;gap:10px;align-items:flex-start;padding:7px 0;margin:0;color:var(--ink);font-size:15px}.check-row input{width:22px;height:22px;flex:none;margin:2px 0}.check-row span{overflow-wrap:anywhere}.history{overflow-wrap:anywhere;font-size:14px}.history li{margin:6px 0}
-@media(max-width:600px){header{position:static}main{padding:14px}.bar{align-items:flex-start;flex-wrap:wrap}.row{align-items:flex-start;flex-wrap:wrap}.acts{flex-wrap:wrap}.two{grid-template-columns:1fr}nav button{min-height:48px}footer button{width:100%}}
+@media(max-width:600px){header{position:static}main{padding:14px}.bar{align-items:flex-start;flex-wrap:wrap}.row{align-items:flex-start;flex-wrap:wrap}.acts{flex-wrap:wrap}.two{grid-template-columns:1fr}footer button{width:100%}}
 </style>
 </head>
 <body>
@@ -110,7 +110,9 @@ const cost=o=>o.items.reduce((a,i)=>a+i.qty*(i.cost||0),0);
 const cl=id=>db.clients.find(c=>c.id===id);
 const STAT=['Recibida','En proceso','Lista','Entregada'];
 const DEFAULT_CHECKLIST={'Recibida':['Datos del cliente y moto verificados','Kilometraje registrado','Nivel de gasolina anotado','Daños y golpes previos anotados','Accesorios y objetos anotados','Falla reportada por el cliente anotada'],'En proceso':['Diagnóstico realizado','Presupuesto autorizado por el cliente','Refacciones disponibles','Trabajos realizados','Piezas apretadas y revisadas'],'Lista':['Prueba de manejo','Frenos revisados','Luces y claxon','Niveles de aceite y líquidos','Moto limpia','Cliente avisado'],'Entregada':['Pago registrado o saldo acordado','Trabajo explicado al cliente','Piezas cambiadas entregadas u ofrecidas','Próxima revisión sugerida']};
-const TABS={orders:'Órdenes',quotes:'Cotizaciones',clients:'Clientes',parts:'Inventario',services:'Servicios',loyal:'Fidelidad',promos:'Promociones',remind:'Recordatorios',money:'Cobros',expenses:'Egresos',breakeven:'Punto de equilibrio',balance:'¿Cuánto vale mi taller?',settings:'Configuración'};
+const TABS={orders:'Órdenes',quotes:'Cotizaciones',clients:'Clientes',parts:'Inventario',services:'Servicios',loyal:'Fidelidad',promos:'Promociones',remind:'Recordatorios',money:'Cobros / Ingresos y egresos',expenses:'Egresos',breakeven:'Punto de equilibrio',balance:'¿Cuánto vale mi taller?',settings:'Configuración'};
+const TAB_GROUPS={'Taller':['orders','quotes','clients','parts','services'],'Clientes y fidelidad':['loyal','promos','remind'],'Finanzas':['money','expenses','breakeven','balance'],'Configuración':['settings']};
+function navigateTab(next){if(!Object.hasOwn(TABS,next))return;tab=next;q='';fs='Todas';limit=20;listClientId='';render();if(tab==='loyal')loadCards()}
 function toast(t){const e=$('#toast');e.textContent=t;e.style.display='block';setTimeout(()=>e.style.display='none',2500)}
 function wa(phone,msg){let p=String(phone||'').replace(/\D/g,'');if(p.length===10)p='52'+p;const t=encodeURIComponent(msg);if(/Android/i.test(navigator.userAgent)&&localStorage.getItem('wab')!=='0')return 'intent://send/?phone='+p+'&text='+t+'#Intent;scheme=whatsapp;package=com.whatsapp.w4b;end';return 'https://wa.me/'+p+'?text='+t}
 function openWa(u){const a=document.createElement('a');a.href=u;a.target='_blank';a.rel='noopener';document.body.appendChild(a);a.click();a.remove()}
@@ -146,7 +148,7 @@ function render(){
   if(renderedTab!==tab){clearTimeout(searchTimer);clearTimeout(listTimer);q='';limit=20;listClientId='';renderedTab=tab}
   indexClients();
   $('#brand').innerHTML=`${business.logo?`<img src="${esc(business.logo)}" alt="">`:''}<h1>${esc(business.name)}</h1>`;
-  $('#nav').innerHTML=Object.entries(TABS).map(([k,v])=>`<button class="${k===tab?'on':''}" ${k===tab?'aria-current="page"':''} onclick="tab='${k}';q='';fs='Todas';limit=20;listClientId='';render();if(tab==='loyal')loadCards()">${v}</button>`).join('');
+  $('#nav').innerHTML=`<label for="menuSections">☰ Menú</label><select id="menuSections" aria-label="Menú de secciones del taller" onchange="navigateTab(this.value)">${Object.entries(TAB_GROUPS).map(([group,keys])=>`<optgroup label="${esc(group)}">${keys.map(key=>`<option value="${key}" ${key===tab?'selected':''}>${esc(TABS[key])}</option>`).join('')}</optgroup>`).join('')}</select>`;
   $('#app').innerHTML=({orders:vOrders,quotes:vQuotes,clients:vClients,parts:vParts,services:vServices,loyal:vLoyal,promos:vPromos,remind:vRemind,money:vMoney,expenses:vExpenses,breakeven:vBreakEven,balance:vBalance,settings:vSettings})[tab]();
   if(tab==='breakeven'){updateBreakEven();updateLabor()}
   if(tab==='balance'&&$('#balanceSummary'))balanceUpdate();
