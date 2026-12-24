@@ -26,6 +26,7 @@ small{color:#566;display:block;margin-top:10px}
 </style></head><body>
 <header><div id="brand" style="display:flex;align-items:center;gap:10px"><h1>ZorriGo</h1></div></header>
 <main id="app"><p>Cargando tu tarjeta…</p></main>
+<script src="/qrcode.js"></script>
 <script>
 const $=s=>document.querySelector(s);
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -42,11 +43,14 @@ async function load(){
     $('#app').innerHTML=`<div class="card"><h2>Hola, ${esc(d.name)}</h2><p>Tarjeta de fidelidad</p>
     <div class="grid">${Array.from({length:d.goal},(_,i)=>`<div class="st ${i<n?'on':''}">${i<n?'✓':i+1}</div>`).join('')}</div>
     <div class="msg">${left>0?`Te faltan ${left} ${left===1?'servicio':'servicios'} para: ${esc(d.reward)}`:`¡Ya ganaste! ${esc(d.reward)}. Pídelo en tu próxima visita.`}</div></div>
+    <div class="box"><b>Tu código QR</b><p>Muéstralo en el taller para localizar tu tarjeta.</p><canvas id="cardQR" aria-label="Código QR de tu tarjeta de fidelidad" style="display:block;width:min(100%,280px);height:auto;background:#fff"></canvas><small>El QR da acceso a tu tarjeta. Compártelo solo con el taller.</small><small id="qrStatus"></small></div><div id="adminCardAccess"></div>
     <button onclick="activar()">Activar avisos del navegador</button><small id="st"></small>
     <small>Los avisos del navegador son independientes de tu autorización para promociones por WhatsApp. Puedes desactivarlos desde los ajustes de tu navegador.</small>`;
-    msg(st);
+    msg(st);drawCardQR();showAdminCardAccess();
   }catch(e){$('#app').innerHTML='<p>No encontramos esta tarjeta. Pídele a ZorriGo que te envíe el enlace de nuevo.</p>'}
 }
+function drawCardQR(){try{if(!/^[a-f0-9]{10}$/.test(code))throw new Error();const qr=qrcode(0,'M');qr.addData(location.origin+'/tarjeta.html?c='+encodeURIComponent(code));qr.make();const canvas=$('#cardQR'),size=qr.getModuleCount(),scale=6,margin=4;canvas.width=canvas.height=(size+margin*2)*scale;const context=canvas.getContext('2d');context.fillStyle='#fff';context.fillRect(0,0,canvas.width,canvas.height);context.fillStyle='#000';for(let row=0;row<size;row++)for(let col=0;col<size;col++)if(qr.isDark(row,col))context.fillRect((col+margin)*scale,(row+margin)*scale,scale,scale)}catch(e){$('#qrStatus').textContent='No se pudo mostrar el QR. Usa el enlace de la tarjeta.'}}
+async function showAdminCardAccess(){let password;try{password=localStorage.getItem('sp')||''}catch(e){return}if(!password||!/^[a-f0-9]{10}$/.test(code))return;try{const response=await fetch('/api/cards',{headers:{'x-password':password}});if(!response.ok)return;const result=await response.json();if(!Array.isArray(result.cards)||!result.cards.some(card=>card.code===code))return;const link=document.createElement('a');link.href='/?card='+encodeURIComponent(code);link.textContent='Abrir esta tarjeta en el panel del taller';link.className='box';link.style.display='block';$('#adminCardAccess').replaceChildren(link)}catch(e){}}
 function msg(t){st=t;const e=$('#st');if(e)e.textContent=t}
 function b64(k){const p='='.repeat((4-k.length%4)%4),b=(k+p).replace(/-/g,'+').replace(/_/g,'/'),r=atob(b);return Uint8Array.from([...r].map(c=>c.charCodeAt(0)))}
 async function activar(){
