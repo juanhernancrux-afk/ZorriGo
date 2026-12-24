@@ -13,6 +13,7 @@ const okPass = v => crypto.timingSafeEqual(hash(v || ''), hash(PASS));
 
 const app = express();
 app.set('trust proxy', 1);
+app.use('/p/order', express.json({ limit: '8kb' }));
 app.use(express.json({ limit: '10mb' }));
 
 // Límite simple: 10 contraseñas incorrectas por IP cada 15 minutos
@@ -156,15 +157,30 @@ function validateBackup(file) {
     if (!plain(event) || !/^[1-9]\d{0,18}$/.test(id) || BigInt(id) > 9223372036854775807n || ids.has(id) || !codes.has(event.card_code) || typeof event.client_id !== 'string' || !event.client_id || !['stamp','redeem'].includes(event.kind) || !validDate(event.created) || (event.order_id !== null && (typeof event.order_id !== 'string' || !event.order_id || orders.has(event.order_id)))) return false;
     ids.add(id); if (event.order_id !== null) orders.add(event.order_id);
   }
+  if ((file.order_access === undefined) !== (file.order_surveys === undefined)) return false;
+  if (file.order_access !== undefined) {
+    if (!Array.isArray(file.order_access) || !Array.isArray(file.order_surveys)) return false;
+    const accessIds = new Set(), tokens = new Set(), surveyIds = new Set();
+    for (const item of file.order_access) {
+      if (!plain(item) || typeof item.order_id !== 'string' || !item.order_id || accessIds.has(item.order_id) || typeof item.token !== 'string' || !/^[a-f0-9]{64}$/.test(item.token) || tokens.has(item.token)) return false;
+      accessIds.add(item.order_id); tokens.add(item.token);
+    }
+    for (const item of file.order_surveys) {
+      if (!plain(item) || typeof item.order_id !== 'string' || !item.order_id || surveyIds.has(item.order_id) || !Number.isInteger(item.rating) || item.rating < 1 || item.rating > 5 || typeof item.comment !== 'string' || item.comment.length > 500 || !validDate(item.created)) return false;
+      surveyIds.add(item.order_id);
+    }
+  }
   return true;
 }
-async function lockRestore(conn) { await conn.query('LOCK TABLE store, cards, loyalty_events, settings IN ACCESS EXCLUSIVE MODE'); }
+async function lockRestore(conn) { await conn.query('LOCK TABLE store, cards, loyalty_events, settings, order_access, order_surveys IN ACCESS EXCLUSIVE MODE'); }
 async function restoreState(conn) {
   const store = await conn.query('SELECT data, revision FROM store WHERE id = 1');
   const cards = await conn.query('SELECT code, name, phone, stamps, created, client_id FROM cards ORDER BY code');
   const events = await conn.query('SELECT id, card_code, client_id, order_id, kind, created FROM loyalty_events ORDER BY id');
   const business = await conn.query("SELECT v FROM settings WHERE k = 'business'");
-  return JSON.parse(JSON.stringify({ store: store.rows[0]?.data ?? null, revision: String(store.rows[0]?.revision ?? '0'), cards: cards.rows, loyalty_events: events.rows, business: business.rows[0]?.v ?? null }));
+  const access = await conn.query('SELECT order_id, token FROM order_access ORDER BY order_id');
+  const surveys = await conn.query('SELECT order_id, rating, comment, created FROM order_surveys ORDER BY order_id');
+  return JSON.parse(JSON.stringify({ store: store.rows[0]?.data ?? null, revision: String(store.rows[0]?.revision ?? '0'), cards: cards.rows, loyalty_events: events.rows, business: business.rows[0]?.v ?? null, order_access: access.rows, order_surveys: surveys.rows }));
 }
 async function writeRestoreState(conn, state) {
   await conn.query('DELETE FROM loyalty_events');
@@ -173,6 +189,12 @@ async function writeRestoreState(conn, state) {
   await conn.query('INSERT INTO loyalty_events (id, card_code, client_id, order_id, kind, created) SELECT id, card_code, client_id, order_id, kind, created FROM jsonb_to_recordset($1::jsonb) AS x(id bigint, card_code text, client_id text, order_id text, kind text, created timestamptz)', [JSON.stringify(state.loyalty_events)]);
   if (state.business === null) await conn.query("DELETE FROM settings WHERE k = 'business'");
   else await conn.query("INSERT INTO settings (k, v) VALUES ('business', $1) ON CONFLICT (k) DO UPDATE SET v = $1", [state.business]);
+  if (state.order_access !== undefined && state.order_surveys !== undefined) {
+    await conn.query('DELETE FROM order_access');
+    await conn.query('DELETE FROM order_surveys');
+    await conn.query('INSERT INTO order_access (order_id, token) SELECT order_id, token FROM jsonb_to_recordset($1::jsonb) AS x(order_id text, token text)', [JSON.stringify(state.order_access)]);
+    await conn.query('INSERT INTO order_surveys (order_id, rating, comment, created) SELECT order_id, rating, comment, created FROM jsonb_to_recordset($1::jsonb) AS x(order_id text, rating int, comment text, created timestamptz)', [JSON.stringify(state.order_surveys)]);
+  }
   const store = state.store ?? {clients:[],orders:[],parts:[],services:[],promotions:[]};
   const result = await conn.query('INSERT INTO store (id, data, revision, updated) VALUES (1, $1, 1, now()) ON CONFLICT (id) DO UPDATE SET data = $1, revision = store.revision + 1, updated = now() RETURNING revision', [store]);
   await conn.query("SELECT setval(pg_get_serial_sequence('loyalty_events', 'id'), GREATEST((SELECT last_value FROM loyalty_events_id_seq), COALESCE((SELECT MAX(id) FROM loyalty_events), 1)), true)");
@@ -188,7 +210,9 @@ app.get('/api/backup', ah(async (req, res) => {
     const cards = await conn.query('SELECT code, name, phone, stamps, created, client_id FROM cards ORDER BY code');
     const events = await conn.query('SELECT id, card_code, client_id, order_id, kind, created FROM loyalty_events ORDER BY id');
     const business = await conn.query("SELECT v FROM settings WHERE k = 'business'");
-    snapshot = { format: 'zorrigo-taller-fidelidad', version: 1, exported_at: store.rows[0].exported_at, store: store.rows[0].data, cards: cards.rows, loyalty_events: events.rows, business: businessData(business.rows[0]?.v) };
+    const access = await conn.query('SELECT order_id, token FROM order_access ORDER BY order_id');
+    const surveys = await conn.query('SELECT order_id, rating, comment, created FROM order_surveys ORDER BY order_id');
+    snapshot = { format: 'zorrigo-taller-fidelidad', version: 1, exported_at: store.rows[0].exported_at, store: store.rows[0].data, cards: cards.rows, loyalty_events: events.rows, business: businessData(business.rows[0]?.v), order_access: access.rows, order_surveys: surveys.rows };
     await conn.query('COMMIT');
   } catch (e) {
     await conn.query('ROLLBACK');
@@ -215,7 +239,7 @@ app.post('/api/restore', ah(async (req, res) => {
     await lockRestore(conn);
     const before = await restoreState(conn);
     if (before.revision !== String(revision) || checksum(before) !== guard) throw reject('Los datos cambiaron desde la revisión. Recarga y revisa el respaldo nuevamente.', 409);
-    const nextRevision = await writeRestoreState(conn, {store:backup.store,cards:backup.cards,loyalty_events:backup.loyalty_events,business:backup.business});
+    const nextRevision = await writeRestoreState(conn, {store:backup.store,cards:backup.cards,loyalty_events:backup.loyalty_events,business:backup.business,order_access:backup.order_access,order_surveys:backup.order_surveys});
     const after = await restoreState(conn);
     await conn.query('INSERT INTO restore_undo (id, snapshot, guard) VALUES (1, $1, $2) ON CONFLICT (id) DO UPDATE SET snapshot = $1, guard = $2', [before, checksum(after)]);
     return { ok:true, revision:nextRevision };
@@ -229,7 +253,12 @@ app.post('/api/restore/undo', ah(async (req, res) => {
     const current = await restoreState(conn);
     const undo = await conn.query('SELECT snapshot, guard FROM restore_undo WHERE id = 1 FOR UPDATE');
     if (!undo.rows.length) throw reject('No hay restauración para deshacer', 404);
-    if (current.revision !== String(revision) || checksum(current) !== undo.rows[0].guard) throw reject('Los datos cambiaron desde la restauración; no se puede deshacer sin perder cambios.', 409);
+    let currentGuard = checksum(current);
+    if (undo.rows[0].snapshot.order_access === undefined && !current.order_access.length && !current.order_surveys.length) {
+      const { order_access, order_surveys, ...legacy } = current;
+      currentGuard = checksum(legacy);
+    }
+    if (current.revision !== String(revision) || currentGuard !== undo.rows[0].guard) throw reject('Los datos cambiaron desde la restauración; no se puede deshacer sin perder cambios.', 409);
     const nextRevision = await writeRestoreState(conn, undo.rows[0].snapshot);
     await conn.query('DELETE FROM restore_undo WHERE id = 1');
     return { ok:true, revision:nextRevision };
@@ -260,6 +289,66 @@ app.post('/p/subscribe', ah(async (req, res) => {
   if (!c) return res.status(404).json({ error: 'No existe' });
   await pool.query('INSERT INTO subs (endpoint, code, data) VALUES ($1, $2, $3) ON CONFLICT (endpoint) DO UPDATE SET code = $2, data = $3', [sub.endpoint, code, sub]);
   res.json({ ok: true });
+}));
+
+const validOrderToken = value => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+function findOrder(data, id) {
+  const matches = Array.isArray(data?.orders) ? data.orders.filter(order => order && order.id === id) : [];
+  return matches.length === 1 ? matches[0] : null;
+}
+async function publicOrder(token) {
+  if (!validOrderToken(token)) return null;
+  const result = await pool.query('SELECT a.order_id, s.data FROM order_access a CROSS JOIN store s WHERE a.token = $1 AND s.id = 1', [token]);
+  if (!result.rows[0]) return null;
+  return findOrder(result.rows[0].data, result.rows[0].order_id);
+}
+app.get('/orden.html', ah(async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  if (!await publicOrder(req.query.t)) return res.status(404).type('text').send('No disponible');
+  res.sendFile(path.join(__dirname, 'orden.html'));
+}));
+app.get('/p/order/:token', ah(async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  const order = await publicOrder(req.params.token);
+  if (!order) return res.status(404).json({ error: 'No disponible' });
+  const result = await pool.query("SELECT v FROM settings WHERE k = 'business'");
+  const business = businessData(result.rows[0]?.v);
+  const survey = await pool.query('SELECT 1 FROM order_surveys WHERE order_id = $1', [order.id]);
+  const history = Array.isArray(order.stageHistory) ? order.stageHistory : [];
+  const lastStage = history.length ? history[history.length - 1]?.at : null;
+  res.json({ business: { name: business.name, logo: business.logo, phone: business.phone }, bike: typeof order.bike === 'string' ? order.bike : '', model: typeof order.model === 'string' ? order.model : '', plates: typeof order.plates === 'string' ? order.plates : '', status: ['Recibida','En proceso','Lista','Entregada'].includes(order.status) ? order.status : '', date: typeof order.date === 'string' ? order.date : '', updated: typeof order.updatedAt === 'string' ? order.updatedAt : typeof lastStage === 'string' ? lastStage : '', surveyed: !!survey.rows.length });
+}));
+app.post('/p/order/:token/survey', ah(async (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+  const token = req.params.token, { rating, comment = '' } = req.body || {};
+  if (!validOrderToken(token)) return res.status(404).json({ error: 'No disponible' });
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5 || typeof comment !== 'string' || comment.length > 500) return res.status(400).json({ error: 'Calificación o comentario no válidos' });
+  return transaction(res, async conn => {
+    const data = await storedData(conn);
+    const access = await conn.query('SELECT order_id FROM order_access WHERE token = $1 FOR UPDATE', [token]);
+    const order = access.rows[0] && findOrder(data, access.rows[0].order_id);
+    if (!order) throw reject('No disponible', 404);
+    if (order.status !== 'Entregada') throw reject('La encuesta está disponible al entregar la moto', 403);
+    const result = await conn.query('INSERT INTO order_surveys (order_id, rating, comment) VALUES ($1, $2, $3) ON CONFLICT (order_id) DO NOTHING RETURNING order_id', [order.id, rating, comment.trim()]);
+    if (!result.rows.length) throw reject('Esta encuesta ya fue respondida', 409);
+    return { ok: true };
+  });
+}));
+app.post('/api/orders/:id/access', ah(async (req, res) => transaction(res, async conn => {
+  const data = await storedData(conn), order = findOrder(data, req.params.id);
+  if (!order) throw reject('Orden no encontrada', 404);
+  if (req.body?.regenerate !== undefined && typeof req.body.regenerate !== 'boolean') throw reject('Solicitud no válida');
+  const token = crypto.randomBytes(32).toString('hex');
+  if (req.body?.regenerate) await conn.query('INSERT INTO order_access (order_id, token) VALUES ($1, $2) ON CONFLICT (order_id) DO UPDATE SET token = EXCLUDED.token', [order.id, token]);
+  else await conn.query('INSERT INTO order_access (order_id, token) VALUES ($1, $2) ON CONFLICT (order_id) DO NOTHING', [order.id, token]);
+  const access = await conn.query('SELECT token FROM order_access WHERE order_id = $1', [order.id]);
+  res.set('Cache-Control', 'no-store');
+  return { token: access.rows[0].token };
+})));
+app.get('/api/order-surveys', ah(async (req, res) => {
+  const result = await pool.query('SELECT order_id, rating, comment, created FROM order_surveys ORDER BY created DESC');
+  res.set('Cache-Control', 'no-store');
+  res.json(result.rows);
 }));
 
 // Rutas del taller (protegidas con la contraseña)
@@ -349,5 +438,7 @@ app.use(express.static(path.join(__dirname, 'public')));
   await pool.query('ALTER TABLE store ADD COLUMN IF NOT EXISTS revision bigint NOT NULL DEFAULT 0');
   await initLoyalty();
   await pool.query('CREATE TABLE IF NOT EXISTS restore_undo (id int PRIMARY KEY CHECK (id = 1), snapshot jsonb NOT NULL, guard text NOT NULL)');
+  await pool.query("CREATE TABLE IF NOT EXISTS order_access (order_id text PRIMARY KEY, token text UNIQUE NOT NULL CHECK (token ~ '^[a-f0-9]{64}$'))");
+  await pool.query('CREATE TABLE IF NOT EXISTS order_surveys (order_id text PRIMARY KEY, rating int NOT NULL CHECK (rating BETWEEN 1 AND 5), comment text NOT NULL CHECK (char_length(comment) <= 500), created timestamptz NOT NULL DEFAULT now())');
   app.listen(process.env.PORT || 3000, () => console.log('ZorriGo listo'));
 })().catch(e => { console.error(e); process.exit(1); });

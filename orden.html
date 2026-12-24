@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="theme-color" content="#191919">
+<title>Seguimiento de servicio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f3f0;color:#191919;font:16px/1.5 system-ui,sans-serif}header{background:#191919;color:#fff;padding:18px}header>div{max-width:720px;margin:auto;display:flex;align-items:center;gap:12px}header img{width:54px;height:54px;object-fit:contain;background:#fff;border-radius:6px}h1{font-size:22px;margin:0}main{max-width:720px;margin:auto;padding:16px}.card{background:#fff;border:1px solid #d7d1ca;border-radius:10px;padding:18px;margin:12px 0}h2{font-size:20px;margin:0 0 12px}.mut{color:#535963}.steps{list-style:none;padding:0;margin:16px 0;display:flex;flex-wrap:wrap;gap:8px}.steps li{padding:7px 10px;background:#eee;border-radius:8px;font-size:14px}.steps li.done{background:#ffe2c4}.steps li.current{background:#f48b28;font-weight:700;outline:2px solid #b3281c}label{display:block;margin:12px 0 4px}textarea{width:100%;font:inherit;padding:10px;border:1px solid #777;border-radius:6px}button{font:inherit;min-height:44px;padding:10px 16px;background:#f48b28;border:0;border-radius:7px;font-weight:700;cursor:pointer}.stars{display:flex;gap:8px;flex-wrap:wrap}.stars label{border:1px solid #aaa;border-radius:6px;padding:8px;cursor:pointer}.stars input{accent-color:#b3281c}.error{color:#a01912}a{color:#8c2219}
+</style>
+</head>
+<body>
+<header><div><img id="logo" alt="" hidden><h1 id="business">Seguimiento de servicio</h1></div></header>
+<main>
+<section class="card" aria-live="polite"><h2>Estado de tu moto</h2><p id="loading">Cargando seguimiento…</p><div id="details" hidden><p><b>Moto:</b> <span id="bike"></span></p><ol class="steps" id="steps" aria-label="Etapas del servicio"></ol><p><b>Etapa actual:</b> <span id="status"></span></p><p><b>Ingreso:</b> <span id="date"></span><br><b>Última actualización:</b> <span id="updated"></span></p><p id="phoneRow" hidden><b>Teléfono del taller:</b> <span id="phone"></span></p></div></section>
+<section class="card" id="survey" hidden><h2>¿Cómo fue tu servicio?</h2><p id="surveyMessage" aria-live="polite"></p><form id="surveyForm"><fieldset><legend>Calificación</legend><div class="stars"><label><input type="radio" name="rating" value="1" required> 1 ★</label><label><input type="radio" name="rating" value="2"> 2 ★</label><label><input type="radio" name="rating" value="3"> 3 ★</label><label><input type="radio" name="rating" value="4"> 4 ★</label><label><input type="radio" name="rating" value="5"> 5 ★</label></div></fieldset><label for="comment">Comentario opcional (máximo 500 caracteres)</label><textarea id="comment" maxlength="500" rows="3"></textarea><p><button id="submitSurvey" type="submit">Enviar opinión</button></p></form><small class="mut">Solo se admite una respuesta por orden.</small></section>
+</main>
+<script>
+const token=new URLSearchParams(location.search).get('t')||'',stages=['Recibida','En proceso','Lista','Entregada'];
+const element=id=>document.getElementById(id);
+function dateText(value){if(!value)return 'No disponible';const date=new Date(value);return Number.isNaN(date.getTime())?'No disponible':date.toLocaleString('es-MX')}
+async function loadOrder(){try{const response=await fetch('/p/order/'+encodeURIComponent(token),{cache:'no-store'});if(!response.ok)throw new Error();const data=await response.json();element('business').textContent=data.business.name;if(data.business.logo){element('logo').src=data.business.logo;element('logo').hidden=false}element('bike').textContent=[data.bike,data.model,data.plates].filter(Boolean).join(' · ')||'No especificada';element('status').textContent=data.status||'No disponible';element('date').textContent=data.date||'No disponible';element('updated').textContent=dateText(data.updated);if(data.business.phone){element('phone').textContent=data.business.phone;element('phoneRow').hidden=false}const current=stages.indexOf(data.status);stages.forEach((stage,index)=>{const item=document.createElement('li');item.textContent=stage;if(index<=current)item.classList.add('done');if(index===current){item.classList.add('current');item.setAttribute('aria-current','step')}element('steps').appendChild(item)});element('loading').hidden=true;element('details').hidden=false;if(data.status==='Entregada'){element('survey').hidden=false;if(data.surveyed){element('surveyForm').hidden=true;element('surveyMessage').textContent='Esta encuesta ya fue respondida. Gracias.'}}}catch(error){element('loading').textContent='Este enlace no está disponible.';element('loading').className='error'}}
+element('surveyForm').addEventListener('submit',async event=>{event.preventDefault();const selected=document.querySelector('input[name="rating"]:checked');if(!selected)return;element('submitSurvey').disabled=true;try{const response=await fetch('/p/order/'+encodeURIComponent(token)+'/survey',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({rating:Number(selected.value),comment:element('comment').value})});const result=await response.json();if(!response.ok)throw new Error(result.error||'No se pudo enviar');element('surveyForm').hidden=true;element('surveyMessage').textContent='Gracias por compartir tu opinión.'}catch(error){element('surveyMessage').textContent=error.message||'No se pudo enviar la opinión. Inténtalo de nuevo.'}finally{element('submitSurvey').disabled=false}});
+loadOrder();
+</script>
+</body>
+</html>
